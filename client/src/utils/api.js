@@ -79,6 +79,8 @@ export const packageAPI = {
   requestTrip: (data) => api.post('/packages/request', data),
   cancelPackage: (id) => api.put(`/packages/${id}/cancel`),
   removePackage: (id) => api.delete(`/packages/${id}`),
+  // The invoice PDF, once the team has recorded a payment.
+  getInvoice: (id) => api.get(`/packages/${id}/invoice`, { responseType: 'blob' }),
 };
 
 export const chatAPI = {
@@ -104,7 +106,11 @@ export const adminAPI = {
   getAllBookings: () => api.get('/admin/packages'),
   createBooking: (data) => api.post('/admin/packages', data),
   updateBookingStatus: (id, status, force = false) => api.put(`/admin/packages/${id}/status`, { status, force }),
-  updatePaymentStatus: (id, paymentStatus) => api.put(`/admin/packages/${id}/payment-status`, { paymentStatus }),
+  recordPayment: (id, payment) => api.post(`/admin/packages/${id}/payments`, payment),
+  removePayment: (id, paymentId) => api.delete(`/admin/packages/${id}/payments/${paymentId}`),
+  // For bookings marked paid before payments were listed one by one.
+  clearPayments: (id) => api.put(`/admin/packages/${id}/payment-status`, { paymentStatus: 'pending' }),
+  getInvoice: (id) => api.get(`/admin/packages/${id}/invoice`, { responseType: 'blob' }),
   refundBooking: (id) => api.put(`/admin/packages/${id}/refund`),
   earlyCheckout: (id, checkOutDate) => api.put(`/admin/packages/${id}/early-checkout`, { checkOutDate }),
   saveNotes: (id, adminNotes) => api.put(`/admin/packages/${id}/notes`, { adminNotes }),

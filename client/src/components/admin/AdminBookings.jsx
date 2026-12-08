@@ -11,6 +11,9 @@ import {
   bookingState, bookingTitle, getStatusColor, getStatusLabel, hasNotStarted, isExpiredRequest, singleItemKind, vehicleLabel
 } from '../../utils/bookingStatus';
 import { CHANNELS, channelLabel, profitOf } from '../../utils/channels';
+import {
+  PAYMENT_METHODS, amountPaid, balanceDue, downloadInvoice, hasInvoice, methodLabel, paymentState, paymentsOf
+} from '../../utils/payments';
 import useAsync from '../../utils/useAsync';
 
 const loadBookings = () => adminAPI.getAllBookings().then((r) => r.data);
@@ -22,7 +25,7 @@ const FILTERS = [
   // Ones that can still be confirmed; expired requests for past dates stay under "All".
   { id: 'expired', label: 'Expired Requests', test: (b) => isExpiredRequest(b) && hasNotStarted(b) },
   { id: 'confirmed', label: 'Confirmed', test: (b) => b.status === 'confirmed' },
-  { id: 'unpaid', label: 'Unpaid', test: (b) => ['confirmed', 'completed'].includes(b.status) && b.paymentStatus === 'pending' },
+  { id: 'unpaid', label: 'Balance Due', test: (b) => ['confirmed', 'completed'].includes(b.status) && balanceDue(b) > 0 },
   { id: 'completed', label: 'Completed', test: (b) => b.status === 'completed' },
   { id: 'cancelled', label: 'Cancelled', test: (b) => b.status === 'cancelled' },
   { id: 'all', label: 'All Bookings', test: () => true }
@@ -36,8 +39,16 @@ const M_LABEL = 'block text-sm font-medium text-gray-700 mb-1';
 const M_INPUT = 'w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent';
 const DARK_STATUS = { booked: 'bg-amber-500 text-black', expired: 'bg-gray-600', confirmed: 'bg-green-600', completed: 'bg-blue-500', cancelled: 'bg-red-600', draft: 'bg-gray-700' };
 
-const paymentText = (status) => ({ paid: 'Paid', refunded: 'Refunded', failed: 'Payment failed' }[status] || 'Not paid yet');
-const paymentColor = (status) => ({ paid: 'text-green-700', refunded: 'text-blue-700' }[status] || 'text-gray-400');
+// Payments can be recorded for requests and confirmed or completed trips.
+const PAYABLE = ['booked', 'confirmed', 'completed'];
+const canRecordPayment = (b) => PAYABLE.includes(b.status) && b.paymentStatus !== 'refunded' && balanceDue(b) > 0;
+
+const paymentText = (b) => ({
+  paid: 'Paid',
+  advance: `Advance ${formatMoney(amountPaid(b))} · ${formatMoney(balanceDue(b))} due`,
+  refunded: `Refunded ${formatMoney(amountPaid(b))}`
+}[paymentState(b)] || 'Not paid yet');
+const paymentColor = (b) => ({ paid: 'text-green-700', advance: 'text-amber-700', refunded: 'text-blue-700' }[paymentState(b)] || 'text-gray-400');
 
 const contactOf = (b) => ({
   name: b.customer?.name || b.userId?.name || 'Guest',
@@ -124,7 +135,7 @@ const TotalCell = ({ booking }) => {
   return (
     <div>
       <div className="font-bold text-black">{formatMoney(booking.pricing?.grandTotal)}</div>
-      <div className={`text-xs font-medium ${paymentColor(booking.paymentStatus)}`}>{paymentText(booking.paymentStatus)}</div>
+      <div className={`text-xs font-medium ${paymentColor(booking)}`}>{paymentText(booking)}</div>
       <div className={`text-xs ${profit === null ? 'text-gray-400' : 'text-gray-600'}`}>{profit === null ? 'Cost not set' : `Profit ${formatMoney(profit)}`}</div>
     </div>
   );
@@ -145,11 +156,9 @@ const BookingActions = ({ booking: b, on, className = 'flex flex-col gap-2 min-w
     {b.status === 'booked' && <button type="button" onClick={() => on.status(b, 'confirmed')} className={`${BTN} bg-black hover:bg-gray-800`}>Mark Confirmed</button>}
     {b.status === 'confirmed' && <button type="button" onClick={() => on.status(b, 'completed')} className={`${BTN} bg-black hover:bg-gray-800`}>Mark Completed</button>}
     {['booked', 'confirmed'].includes(b.status) && <button type="button" onClick={() => on.status(b, 'cancelled')} className={`${BTN} bg-black hover:bg-gray-800`}>Mark Cancelled</button>}
-    {['booked', 'confirmed', 'completed'].includes(b.status) && b.paymentStatus === 'pending' && (
-      <button type="button" onClick={() => on.payment(b, 'paid')} className={`${BTN} bg-green-600 hover:bg-green-700`}>Mark Paid</button>
-    )}
-    {b.paymentStatus === 'paid' && b.status !== 'cancelled' && <button type="button" onClick={() => on.payment(b, 'pending')} className={`${BTN} bg-gray-500 hover:bg-gray-600`}>Mark Not Paid</button>}
-    {b.paymentStatus === 'paid' && b.status === 'cancelled' && <button type="button" onClick={() => on.refund(b)} className={`${BTN} bg-yellow-600 hover:bg-yellow-700`}>Refund</button>}
+    {canRecordPayment(b) && <button type="button" onClick={() => on.payment(b)} className={`${BTN} bg-green-600 hover:bg-green-700`}>Record Payment</button>}
+    {hasInvoice(b) && <button type="button" onClick={() => on.invoice(b)} className={`${BTN} bg-gray-700 hover:bg-gray-800`}>Invoice</button>}
+    {hasInvoice(b) && b.paymentStatus !== 'refunded' && b.status === 'cancelled' && <button type="button" onClick={() => on.refund(b)} className={`${BTN} bg-yellow-600 hover:bg-yellow-700`}>Refund</button>}
     <button type="button" onClick={() => on.details(b)} className={`${BTN} bg-blue-600 hover:bg-blue-700`}>View Details</button>
     {['booked', 'confirmed'].includes(b.status) && <button type="button" onClick={() => on.early(b)} className={`${BTN} bg-red-600 hover:bg-red-700`}>Early Checkout</button>}
     <button type="button" onClick={() => on.remove(b)} className={`${BTN} bg-red-800 hover:bg-red-900`}>Delete</button>
@@ -225,7 +234,80 @@ const MoneyAndSource = ({ booking: b, onChanged }) => {
   );
 };
 
-const DetailsModal = ({ booking: b, onClose, onChanged }) => {
+// What was paid, when and how; entries made by mistake can be removed.
+const PaymentsSection = ({ booking: b, onChanged, onRecord, onInvoice }) => {
+  const [busy, setBusy] = useState('');
+  const list = paymentsOf(b);
+  const refunded = b.paymentStatus === 'refunded';
+  const balance = balanceDue(b);
+
+  const remove = async (payment) => {
+    const ok = await confirmDialog({
+      title: 'Remove this payment?',
+      message: `${formatMoney(payment.amount)} received on ${formatDate(payment.paidOn)}. Only do this if it was entered by mistake.`,
+      confirmText: 'Remove payment',
+      danger: true
+    });
+    if (!ok) return;
+    setBusy(payment._id || 'all');
+    try {
+      if (payment._id) await adminAPI.removePayment(b._id, payment._id);
+      else await adminAPI.clearPayments(b._id);
+      toast.success('Payment removed');
+      onChanged();
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <section>
+      <h3 className={SECTION}>Payments</h3>
+      <div className="grid grid-cols-3 gap-4 mb-4">
+        <div><span className="block text-xs text-gray-500 uppercase">Total</span><span className="font-bold text-lg">{formatMoney(b.pricing?.grandTotal)}</span></div>
+        <div><span className="block text-xs text-gray-500 uppercase">Received</span><span className="font-bold text-lg text-green-700">{formatMoney(amountPaid(b))}</span></div>
+        <div>
+          <span className="block text-xs text-gray-500 uppercase">{refunded ? 'Refunded' : 'Balance due'}</span>
+          <span className={`font-bold text-lg ${!refunded && balance > 0 ? 'text-amber-700' : 'text-black'}`}>{formatMoney(refunded ? amountPaid(b) : balance)}</span>
+        </div>
+      </div>
+      {list.length ? (
+        <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg">
+          {list.map((p, i) => (
+            <li key={p._id || i} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+              <div>
+                <span className="font-bold text-black">{formatMoney(p.amount)}</span>
+                <span className="text-gray-500">
+                  {' '}· {formatDate(p.paidOn)}{p.method ? ` · ${methodLabel(p.method)}` : ''}{p.reference ? ` · ${p.reference}` : ''}
+                </span>
+                {p.earlier && <span className="block text-xs text-gray-400">Marked paid before payments were listed one by one.</span>}
+              </div>
+              {!refunded && (
+                <button type="button" onClick={() => remove(p)} disabled={Boolean(busy)} className="text-xs font-bold text-red-600 hover:underline disabled:opacity-50">
+                  {busy === (p._id || 'all') ? 'Removing...' : 'Remove'}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : <Empty>No payments recorded yet.</Empty>}
+      <div className="flex flex-wrap gap-3 mt-4">
+        {canRecordPayment(b) && (
+          <button type="button" onClick={onRecord} className="px-5 py-2 bg-green-600 text-white rounded font-bold text-sm hover:bg-green-700 transition-colors">Record Payment</button>
+        )}
+        {hasInvoice(b) && (
+          <button type="button" onClick={onInvoice} className="px-5 py-2 bg-white border border-gray-300 rounded font-bold text-sm text-gray-700 hover:bg-gray-50 transition-colors">
+            Download Invoice{b.invoiceNumber ? ` (${b.invoiceNumber})` : ''}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+};
+
+const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoice }) => {
   const [notes, setNotes] = useState(b.adminNotes || '');
   const [saving, setSaving] = useState(false);
   const c = contactOf(b);
@@ -367,7 +449,7 @@ const DetailsModal = ({ booking: b, onClose, onChanged }) => {
                   </div>
                   <div>
                     <span className="block text-xs text-gray-400 uppercase mb-1">Payment Status</span>
-                    <span className="text-lg font-medium">{paymentText(b.paymentStatus)}</span>
+                    <span className="text-lg font-medium">{paymentText(b)}</span>
                   </div>
                   {b.specialRequests && (
                     <div>
@@ -383,6 +465,8 @@ const DetailsModal = ({ booking: b, onClose, onChanged }) => {
               </div>
             </section>
 
+            <PaymentsSection booking={b} onChanged={onChanged} onRecord={() => onRecordPayment(b)} onInvoice={() => onInvoice(b)} />
+
             <MoneyAndSource booking={b} onChanged={onChanged} />
 
             <section>
@@ -392,7 +476,7 @@ const DetailsModal = ({ booking: b, onClose, onChanged }) => {
                 rows={3}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Room numbers, driver name, advance received…"
+                placeholder="Room numbers, driver name…"
                 className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:border-black transition-colors text-black placeholder-gray-400"
               />
               <button type="button" onClick={saveNotes} disabled={saving} className="mt-3 px-6 py-2 bg-black text-white rounded font-bold text-sm hover:bg-gray-800 transition-colors disabled:opacity-50">
@@ -415,12 +499,92 @@ const DetailsModal = ({ booking: b, onClose, onChanged }) => {
 const EMPTY_NEW = {
   name: '', phone: '', email: '', kind: 'package', tourPackageId: '', stayId: '', transportationId: '', vehicleCount: 1, activities: [],
   checkInDate: todayInput(), checkOutDate: addDaysInput(todayInput(), 2), numberOfPeople: 2, numberOfRooms: '',
-  status: 'confirmed', paymentStatus: 'pending', notifyCustomer: true, specialRequests: '', adminNotes: '', channel: '', costTotal: ''
+  status: 'confirmed', paid: 'none', paidAmount: '', paidMethod: 'upi', notifyCustomer: true, specialRequests: '', adminNotes: '', channel: '', costTotal: ''
 };
 
 const Labelled = ({ label, className = '', children }) => (
   <label className={`block ${className}`}><span className={M_LABEL}>{label}</span>{children}</label>
 );
+
+// ----------------------------------------------------------------------------- payments
+
+const PaymentModal = ({ booking: b, onClose, onSaved }) => {
+  const balance = balanceDue(b);
+  const { name, email } = contactOf(b);
+  const [form, setForm] = useState({ amount: String(balance), method: 'upi', reference: '', paidOn: todayInput(), notifyCustomer: Boolean(email) });
+  const [saving, setSaving] = useState(false);
+  const set = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const amount = Number(form.amount);
+    if (!(amount > 0)) return toast.error('Enter the amount received, for example 1500.');
+    if (amount > balance) return toast.error(`That is more than the balance of ${formatMoney(balance)}.`);
+    setSaving(true);
+    try {
+      const { data } = await adminAPI.recordPayment(b._id, { ...form, amount });
+      toast.success(data.message);
+      onSaved();
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setSaving(false);
+    }
+    return undefined;
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[80] flex items-center justify-center p-4" data-lenis-prevent onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form onSubmit={submit} className="bg-white rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="payment-title">
+        <div className="p-6 border-b border-gray-100 flex justify-between items-start gap-4">
+          <div>
+            <h2 id="payment-title" className="text-xl font-bold">Record a Payment</h2>
+            <p className="text-sm text-gray-500">{name} · {bookingRef(b._id)} · {formatMoney(balance)} of {formatMoney(b.pricing?.grandTotal)} due</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-gray-400 hover:text-black" aria-label="Close">✕</button>
+        </div>
+        <div className="p-6 space-y-4">
+          <Labelled label="Amount received (₹) *">
+            <input type="number" min="1" max={balance} step="0.01" inputMode="decimal" className={M_INPUT} value={form.amount} onChange={(e) => set({ amount: e.target.value })} required />
+          </Labelled>
+          <div className="grid grid-cols-2 gap-4">
+            <Labelled label="Received on">
+              <input type="date" max={todayInput()} className={M_INPUT} value={form.paidOn} onChange={(e) => set({ paidOn: e.target.value })} required />
+            </Labelled>
+            <Labelled label="Paid by">
+              <select className={M_INPUT} value={form.method} onChange={(e) => set({ method: e.target.value })}>
+                {PAYMENT_METHODS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </Labelled>
+          </div>
+          <Labelled label="Reference (optional)">
+            <input className={M_INPUT} maxLength={100} placeholder="UPI or bank reference" value={form.reference} onChange={(e) => set({ reference: e.target.value })} />
+          </Labelled>
+          {email ? (
+            <label className="flex items-start gap-2 text-sm font-medium text-gray-700">
+              <input type="checkbox" className="mt-1" checked={form.notifyCustomer} onChange={(e) => set({ notifyCustomer: e.target.checked })} />
+              <span>Email the receipt and invoice to {email} (you get a copy)</span>
+            </label>
+          ) : (
+            <p className="text-sm text-gray-500">No email on this booking. Download the invoice afterwards and share it on WhatsApp.</p>
+          )}
+        </div>
+        <div className="p-6 border-t border-gray-100 flex justify-end gap-3">
+          <button type="button" onClick={onClose} className="px-6 py-2 border border-gray-300 rounded-lg text-black font-medium hover:bg-gray-50">Cancel</button>
+          <button type="submit" disabled={saving} className="px-6 py-2 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 disabled:opacity-50">{saving ? 'Saving...' : 'Save Payment'}</button>
+        </div>
+      </form>
+    </div>
+  );
+};
 
 const NewBookingModal = ({ onClose, onCreated }) => {
   const { data: catalog, loading } = useAsync('catalog', loadCatalog);
@@ -435,12 +599,13 @@ const NewBookingModal = ({ onClose, onCreated }) => {
       return toast.error('Choose a stay, a vehicle or an experience.');
     }
     if (!form.channel) return toast.error('Choose how the customer found you.');
+    if (form.paid === 'advance' && !(Number(form.paidAmount) > 0)) return toast.error('Enter the advance received.');
     const body = {
       customer: { name: form.name, phone: form.phone, email: form.email },
       numberOfPeople: Number(form.numberOfPeople),
       checkInDate: form.checkInDate,
       status: form.status,
-      paymentStatus: form.paymentStatus,
+      payment: form.paid === 'none' ? undefined : { amount: form.paid === 'advance' ? Number(form.paidAmount) : undefined, method: form.paidMethod },
       notifyCustomer: form.notifyCustomer,
       specialRequests: form.specialRequests,
       adminNotes: form.adminNotes,
@@ -542,13 +707,28 @@ const NewBookingModal = ({ onClose, onCreated }) => {
                   <option value="booked">Request (not yet confirmed)</option>
                 </select>
               </Labelled>
-              <Labelled label="Payment">
-                <select className={M_INPUT} value={form.paymentStatus} onChange={(e) => set({ paymentStatus: e.target.value })}>
-                  <option value="pending">Not paid yet</option>
-                  <option value="paid">Paid</option>
+              <Labelled label="Payment received">
+                <select className={M_INPUT} value={form.paid} onChange={(e) => set({ paid: e.target.value })}>
+                  <option value="none">Not paid yet</option>
+                  <option value="advance">Advance paid</option>
+                  <option value="full">Paid in full</option>
                 </select>
               </Labelled>
             </div>
+            {form.paid !== 'none' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {form.paid === 'advance' && (
+                  <Labelled label="Advance received (₹) *">
+                    <input type="number" min="1" step="0.01" inputMode="decimal" className={M_INPUT} value={form.paidAmount} onChange={(e) => set({ paidAmount: e.target.value })} required />
+                  </Labelled>
+                )}
+                <Labelled label="Paid by">
+                  <select className={M_INPUT} value={form.paidMethod} onChange={(e) => set({ paidMethod: e.target.value })}>
+                    {PAYMENT_METHODS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </Labelled>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Labelled label="How did they find you? *">
                 <select className={M_INPUT} value={form.channel} onChange={(e) => set({ channel: e.target.value })}>
@@ -564,7 +744,7 @@ const NewBookingModal = ({ onClose, onCreated }) => {
             <Labelled label="Private notes"><textarea className={M_INPUT} rows={2} value={form.adminNotes} onChange={(e) => set({ adminNotes: e.target.value })} /></Labelled>
             {form.status === 'confirmed' && form.email && (
               <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                <input type="checkbox" checked={form.notifyCustomer} onChange={(e) => set({ notifyCustomer: e.target.checked })} />Email the customer a confirmation
+                <input type="checkbox" checked={form.notifyCustomer} onChange={(e) => set({ notifyCustomer: e.target.checked })} />Email the customer a confirmation{form.paid !== 'none' ? ' with the invoice' : ''}
               </label>
             )}
           </div>
@@ -597,10 +777,12 @@ const AdminBookings = ({ onChange }) => {
   const [filter, setFilter] = useState('requests');
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState(null);
+  const [payingId, setPayingId] = useState(null);
   const [adding, setAdding] = useState(false);
 
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f.id, (bookings || []).filter(f.test).length])), [bookings]);
   const open = bookings?.find((b) => b._id === openId);
+  const paying = bookings?.find((b) => b._id === payingId);
 
   if (loading && !bookings) return <PageLoader fullScreen={false} />;
   if (error) return <div className="max-w-7xl mx-auto bg-white rounded-xl p-12 text-center border border-gray-100 shadow-sm text-gray-600">Could not load bookings. Please refresh the page.</div>;
@@ -633,19 +815,16 @@ const AdminBookings = ({ onChange }) => {
     }
   };
 
-  const setPayment = async (booking, paymentStatus) => {
-    if (paymentStatus === 'paid' && !(await confirmDialog({ title: 'Mark as paid?', message: `Only after you have received ${formatMoney(booking.pricing?.grandTotal)} (UPI, bank transfer or cash).`, confirmText: 'Mark paid' }))) return;
+  const invoice = async (booking) => {
     try {
-      await adminAPI.updatePaymentStatus(booking._id, paymentStatus);
-      toast.success(paymentStatus === 'paid' ? 'Marked as paid' : 'Marked as not paid');
-      refresh();
+      await downloadInvoice(() => adminAPI.getInvoice(booking._id), booking);
     } catch (err) {
       toast.error(err);
     }
   };
 
   const refund = async (booking) => {
-    if (!(await confirmDialog({ title: 'Record a refund?', message: `Do this after you have sent ${formatMoney(booking.pricing?.grandTotal)} back to the customer. They will get an email.`, confirmText: 'Record refund' }))) return;
+    if (!(await confirmDialog({ title: 'Record a refund?', message: `Do this after you have sent ${formatMoney(amountPaid(booking))} back to the customer. They will get an email.`, confirmText: 'Record refund' }))) return;
     try {
       await adminAPI.refundBooking(booking._id);
       toast.success('Refund recorded');
@@ -684,7 +863,7 @@ const AdminBookings = ({ onChange }) => {
     }
   };
 
-  const on = { status: setStatus, payment: setPayment, refund, details: (b) => setOpenId(b._id), early: earlyCheckout, remove };
+  const on = { status: setStatus, payment: (b) => setPayingId(b._id), invoice, refund, details: (b) => setOpenId(b._id), early: earlyCheckout, remove };
 
   return (
     <div className="max-w-7xl mx-auto">
@@ -729,7 +908,7 @@ const AdminBookings = ({ onChange }) => {
           aria-label="Search bookings"
           className="w-full md:max-w-md bg-white border border-gray-200 text-black py-2 px-4 rounded-lg focus:outline-none focus:border-black transition-colors"
         />
-        <p className="text-xs text-gray-500 md:text-right md:max-w-sm">Confirm requests after checking with the property. Customers pay you directly, so record payments here.</p>
+        <p className="text-xs text-gray-500 md:text-right md:max-w-sm">Confirm requests after checking with the property. Customers pay you directly: record each payment here and they get a receipt with the invoice.</p>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
@@ -779,7 +958,8 @@ const AdminBookings = ({ onChange }) => {
         )}
       </div>
 
-      {open && <DetailsModal booking={open} onClose={() => setOpenId(null)} onChanged={refresh} />}
+      {open && <DetailsModal booking={open} onClose={() => setOpenId(null)} onChanged={refresh} onRecordPayment={(b) => setPayingId(b._id)} onInvoice={invoice} />}
+      {paying && <PaymentModal booking={paying} onClose={() => setPayingId(null)} onSaved={() => { setPayingId(null); refresh(); }} />}
       {adding && <NewBookingModal onClose={() => setAdding(false)} onCreated={() => { setAdding(false); refresh(); }} />}
     </div>
   );

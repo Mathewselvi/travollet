@@ -94,6 +94,22 @@ Emails go out from the Gmail account in `SMTP_USER`. To send them from travollet
 
 Until then emails come from the current `SMTP_USER`, and customers' replies still reach `ADMIN_EMAIL`.
 
+### Automatic emails
+
+| Email | To | When |
+|---|---|---|
+| Request received | guest | they send a request (the team gets its own alert with the phone and WhatsApp link) |
+| Booking confirmed | guest, copy to the team | you press Mark Confirmed (with the invoice attached if something was paid) |
+| Payment received + invoice PDF | guest, copy to the team | you record a payment |
+| Trip reminder | guest, copy to the team | the morning before the trip (or the morning of it, if confirmed late) |
+| Request no longer on hold | guest, copy to the team | the morning after a request's hold time ended without a confirmation |
+| Cancelled, refund, thank-you | guest, copy to the team | you cancel, record a refund or mark the trip completed |
+| Morning summary | team | each morning: trips starting today and tomorrow (with money to collect), check-outs, requests waiting and expired |
+
+Guests sending a request without an account must give an email address. "Copy to the team" is a hidden copy (BCC) to `ADMIN_EMAIL`. Password and sign-up emails are never copied.
+
+The morning emails need `CRON_SECRET` on the API's Vercel project: any long random text (for example the output of `openssl rand -hex 32`). Vercel then calls `GET /api/cron/daily` once a day between 7:30 and 8:30 am Indian time (see `crons` in `server/vercel.json`) and sends that secret, so nobody else can run it. Running it twice never sends anything twice. Admin → Settings shows when it last ran; Vercel's **Settings → Cron Jobs** page has a **Run** button to try it.
+
 ## Deploy to Vercel
 
 Create two Vercel projects from this repository:
@@ -108,7 +124,7 @@ Set the API's `CLIENT_URL` to the website's address. It is used for email links 
 ### Before going live
 
 1. `JWT_SECRET` is set on the API (a long random value). Without it, logins fail on purpose.
-2. `CLIENT_URL`, `ADMIN_EMAIL` and the `SMTP_*` settings are set. Booking requests reach you only by email.
+2. `CLIENT_URL`, `ADMIN_EMAIL`, `CRON_SECRET` and the `SMTP_*` settings are set. Booking requests reach you only by email.
 3. `CLOUDINARY_*` are set (photo uploads) and the API has `GOOGLE_CLIENT_ID`, the client ID whose "Authorised JavaScript origins" include the website address (see [Google sign-in](#google-sign-in)).
 4. Remove old, unused variables: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `VITE_RAZORPAY_KEY_ID`, `VITE_GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 5. Sign in with Google as the `ADMIN_EMAIL` address to open the admin panel, and add a password in **My Account**. Old versions of this repository contained a script with a default password, so treat any older admin's password as known: change it in **My Account**, or with `npm run create-admin` against the live database.
@@ -120,7 +136,7 @@ Set the API's `CLIENT_URL` to the website's address. It is used for email links 
 
 1. A request arrives: you get an email with the customer's phone, a one-tap WhatsApp link and how they found you. The request holds the rooms for 48 hours (change this in Settings). Requests from visitors without an account hold for at most 24 hours.
 2. Check with the stay and drivers, then press **Mark Confirmed**. The customer gets a confirmation email with the amount to pay. If the rooms look taken, the panel tells you and lets you confirm anyway after you have checked.
-3. When the customer pays (UPI/cash), press **Mark Paid**.
+3. Each time the customer pays (an advance by UPI, the balance in cash…), press **Record Payment** and enter the amount. They get a receipt with the invoice PDF (in Travollet green, numbered TRV/26-27/001 and so on, per financial year), and you get a copy. **Invoice** downloads it any time, for example to send on WhatsApp; customers with an account can download it from their booking page too. A payment entered by mistake can be removed in **View Details**.
 4. After the trip, press **Mark Completed**. The customer gets a thank-you email with your Google review link, if set.
 
 Phone or WhatsApp bookings: **Bookings → Add Booking**. Choose how they found you, and add your cost if you know it. If you enter the customer's email, the booking appears in their account once they confirm that email address.
@@ -145,12 +161,12 @@ You can change the source on any booking if the customer tells you otherwise.
 ## Tests
 
 ```bash
-cd server && npm test          # 69 API tests on a throwaway in-memory database
+cd server && npm test          # 77 API tests on a throwaway in-memory database
 
 cd e2e
 npm install
 npx playwright install chromium   # once
-npm test                          # 109 browser tests: every page, customer and admin journeys, Google sign-in, My Account, phone layouts, scrolling, the moving home cards (dragging, taps, keyboard), the home page video, the menu bar
+npm test                          # 110 browser tests: every page, customer and admin journeys, payments and invoices, Google sign-in, My Account, phone layouts, scrolling, the moving home cards (dragging, taps, keyboard), the home page video, the menu bar
 ```
 
 Neither touches your real database or sends real email. The first run downloads a MongoDB binary (about 100 MB). Browser screenshots are saved in `e2e/.output/screenshots`.

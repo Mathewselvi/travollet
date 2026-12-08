@@ -511,7 +511,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await dialog.getByLabel('How many?').selectOption('2');
     // 600 a day × 2 days × 2 scooters
     await expectText(dialog, '₹2,400');
-    await fillGuest(dialog, 'Rahul', '98950 22222');
+    await fillGuest(dialog, 'Rahul', '98950 22222', 'rahul@test.invalid');
     await dialog.getByRole('button', { name: 'Send Request' }).click();
     await vpage.waitForURL(/\/booking-success\//);
     await expectText(vpage, '2 × Activa scooter');
@@ -529,7 +529,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await vpage.goto(`${BASE}/customize?checkIn=${dayInput(80)}&checkOut=${dayInput(81)}&guests=2`);
     await vpage.getByRole('button', { name: /Sedan with driver/ }).click();
     await expectText(vpage, '₹2,800');
-    await fillGuest(vpage.locator('#trip-summary'), 'Anil', '98950 33333');
+    await fillGuest(vpage.locator('#trip-summary'), 'Anil', '98950 33333', 'anil@test.invalid');
     await vpage.getByRole('button', { name: 'Request Booking' }).click();
     await vpage.waitForURL(/\/booking-success\//);
     await expectText(vpage, 'Sedan with driver');
@@ -642,21 +642,66 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     if (await oldRows.count() !== 2) throw new Error(`expected both old requests under All, found ${await oldRows.count()}`);
     await showBookings('requests');
   });
-  await step(apage, 'confirm a request and record payment', async () => {
+  const isInvoice = async (download) => {
+    if (!/^Travollet-Invoice-TRV-\d\d-\d\d-\d{3}\.pdf$/.test(download.suggestedFilename())) throw new Error(`invoice saved as ${download.suggestedFilename()}`);
+    if (fs.readFileSync(await download.path()).subarray(0, 5).toString() !== '%PDF-') throw new Error('the invoice is not a PDF');
+  };
+  await step(apage, 'confirm a request, record an advance and download the invoice', async () => {
     await bookingRow('Munnar Couple Escape').first().getByRole('button', { name: 'Mark Confirmed' }).click();
     await expectText(apage, 'Confirmed. The customer has been emailed.');
     await showBookings('confirmed');
-    await bookingRow('Munnar Couple Escape').first().getByRole('button', { name: 'Mark Paid' }).click();
-    await apage.getByRole('button', { name: 'Mark paid', exact: true }).click();
-    await expectText(apage, 'Marked as paid');
+    await bookingRow('Munnar Couple Escape').first().getByRole('button', { name: 'Record Payment' }).click();
+    const pay = apage.getByRole('dialog', { name: 'Record a Payment' });
+    await pay.getByLabel('Amount received (₹) *').fill('1000');
+    await pay.getByLabel('Reference (optional)').fill('UPI 4521');
+    await pay.getByRole('button', { name: 'Save Payment' }).click();
+    await expectText(apage, 'Payment of ₹1,000 saved.');
+    await pay.waitFor({ state: 'hidden' });
+    await expectText(bookingRow('Munnar Couple Escape').first(), 'Advance ₹1,000');
+    const emails = JSON.parse(fs.readFileSync(path.join(OUTPUT, 'emails.json'), 'utf8'));
+    const receipt = emails.find((e) => /^Payment received: ₹1,000/.test(e.subject));
+    if (!receipt || !receipt.attachments[0]?.endsWith('.pdf') || !receipt.bcc.includes('admin-inbox@test.invalid')) {
+      throw new Error(`receipt email: ${JSON.stringify(receipt && { to: receipt.to, bcc: receipt.bcc, attachments: receipt.attachments })}`);
+    }
+    const [download] = await Promise.all([
+      apage.waitForEvent('download'),
+      bookingRow('Munnar Couple Escape').first().getByRole('button', { name: 'Invoice' }).click()
+    ]);
+    await isInvoice(download);
     await apage.screenshot({ path: path.join(SHOTS, 'admin-bookings.png'), fullPage: true });
   });
-  await step(apage, 'booking details modal saves private notes', async () => {
+  await step(apage, 'booking details: private notes, and the balance from the payments list', async () => {
     await bookingRow('Munnar Couple Escape').first().getByRole('button', { name: 'View Details' }).click();
-    await apage.getByPlaceholder('Room numbers, driver name, advance received…').fill('Room 204, driver Biju');
+    const details = apage.getByRole('dialog', { name: 'Booking Details' });
+    await apage.getByPlaceholder('Room numbers, driver name…').fill('Room 204, driver Biju');
     await apage.getByRole('button', { name: 'Save Notes' }).click();
     await expectText(apage, 'Notes saved');
-    await apage.getByRole('dialog').getByLabel('Close').click();
+    await expectText(details, 'UPI 4521');
+    await details.getByRole('button', { name: 'Record Payment' }).click();
+    const pay = apage.getByRole('dialog', { name: 'Record a Payment' });
+    await pay.getByLabel('Paid by').selectOption('cash');
+    await pay.getByRole('button', { name: 'Save Payment' }).click();
+    await pay.waitFor({ state: 'hidden' });
+    await expectText(details, 'Download Invoice (TRV/');
+    await details.getByRole('button', { name: 'Record Payment' }).waitFor({ state: 'detached' });
+    await details.screenshot({ path: path.join(SHOTS, 'admin-payments.png') });
+    await details.getByLabel('Close').first().click();
+    await expectText(bookingRow('Munnar Couple Escape').first(), 'Paid');
+  });
+  await step(page, 'the customer downloads the invoice from the booking page', async () => {
+    // Asha reset her password in an earlier step, which signed this browser out.
+    await page.goto(BASE + '/login');
+    await page.getByLabel('Email Address', { exact: true }).fill(email);
+    await page.getByLabel('Password', { exact: true }).fill('brand-new-pass');
+    await page.getByRole('button', { name: 'Sign In' }).click();
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'));
+    await page.goto(BASE + '/dashboard');
+    const card = page.locator('article', { hasText: 'Munnar Couple Escape' }).first();
+    await card.getByRole('link', { name: /VIEW DETAILS/i }).click();
+    await page.getByRole('heading', { name: 'Booking Details' }).waitFor();
+    await expectText(page, 'Your trip is confirmed and paid.');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download Invoice' }).click()]);
+    await isInvoice(download);
   });
   await step(apage, 'add a phone booking by hand', async () => {
     await apage.getByRole('button', { name: 'Add Booking' }).click();

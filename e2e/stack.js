@@ -24,7 +24,10 @@ fs.writeFileSync(EMAILS, '[]');
 const emailPath = require.resolve(path.join(SERVER, 'utils/emailService.js'));
 const record = async (to, subject, html, options = {}) => {
   const list = JSON.parse(fs.readFileSync(EMAILS, 'utf8'));
-  list.push({ to, subject, html, replyTo: options.replyTo });
+  list.push({
+    to, subject, html, replyTo: options.replyTo, bcc: options.bcc || [],
+    attachments: (options.attachments || []).map((file) => file.filename)
+  });
   fs.writeFileSync(EMAILS, JSON.stringify(list));
   return {};
 };

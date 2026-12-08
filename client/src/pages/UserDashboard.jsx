@@ -90,7 +90,7 @@ const JourneyCard = ({ pkg, onChanged }) => {
           <Fact label="Date">{formatDate(pkg.checkInDate)}</Fact>
           <Fact label="Total">
             {formatMoney(pkg.pricing?.grandTotal)}
-            <span className="block text-xs font-normal text-gray-400">{getPaymentLabel(pkg.paymentStatus)}</span>
+            <span className="block text-xs font-normal text-gray-400">{getPaymentLabel(pkg)}</span>
           </Fact>
         </div>
 

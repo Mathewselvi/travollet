@@ -13,6 +13,7 @@ import {
 import { cancelBookingFlow } from '../utils/bookingActions';
 import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
 import { toast } from '../utils/toast';
+import { amountPaid, balanceDue, downloadInvoice, hasInvoice, paymentState } from '../utils/payments';
 import { visitSource } from '../utils/visitSource';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -24,7 +25,10 @@ const statusMessage = (pkg, holdHours) => {
     case 'draft': return 'This trip was saved but not sent to us yet. Send the request when you are ready.';
     case 'booked': return `We are checking availability with ${pkg.stayId ? 'the stay and drivers' : 'our partners'}. We will contact you by ${pkg.requestExpiresAt ? formatDateTime(pkg.requestExpiresAt) : `within ${holdHours} hours`}.`;
     case 'expired': return `We could not confirm this request in time, so ${pkg.stayId ? 'the rooms are' : 'it is'} no longer held. Message us or send a new request.`;
-    case 'confirmed': return pkg.paymentStatus === 'paid' ? 'Your trip is confirmed and paid. See you in Munnar!' : 'Your trip is confirmed. We will tell you how to pay (UPI or cash) if we have not already.';
+    case 'confirmed':
+      if (paymentState(pkg) === 'paid') return 'Your trip is confirmed and paid. See you in Munnar!';
+      if (paymentState(pkg) === 'advance') return `Your trip is confirmed. We have received ${formatMoney(amountPaid(pkg))}; the balance of ${formatMoney(balanceDue(pkg))} is payable ${pkg.stayId || pkg.tourPackageId ? 'at check-in' : 'before the trip starts'}.`;
+      return 'Your trip is confirmed. We will tell you how to pay (UPI or cash) if we have not already.';
     case 'completed': return 'We hope you had a wonderful trip.';
     case 'cancelled': return pkg.cancelledBy === 'admin' ? 'We had to cancel this booking. We will be in touch, or contact us for help.' : 'You cancelled this booking.';
     default: return '';
@@ -60,6 +64,7 @@ const BookingDetailsPage = () => {
   const { data: pkg, loading, error, reload } = useAsync(id, loadBooking);
   const [sending, setSending] = useState(false);
   const [phone, setPhone] = useState('');
+  const [fetchingInvoice, setFetchingInvoice] = useState(false);
   usePageMeta(pkg ? `Booking ${bookingRef(pkg._id)}` : 'Booking');
 
   if (loading && !pkg) {
@@ -104,6 +109,17 @@ const BookingDetailsPage = () => {
     return undefined;
   };
 
+  const getInvoice = async () => {
+    setFetchingInvoice(true);
+    try {
+      await downloadInvoice(() => packageAPI.getInvoice(pkg._id), pkg);
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setFetchingInvoice(false);
+    }
+  };
+
   const cancel = async () => {
     if (await cancelBookingFlow(pkg)) reload();
   };
@@ -119,8 +135,11 @@ const BookingDetailsPage = () => {
                 Back to Dashboard
               </Link>
               <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider ${getStatusColor(pkg)}`}>{getStatusLabel(pkg)}</span>
-              {pkg.paymentStatus === 'paid' && (
+              {paymentState(pkg) === 'paid' && (
                 <span className="bg-green-100 text-green-800 px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider">Paid</span>
+              )}
+              {paymentState(pkg) === 'advance' && (
+                <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider">Advance paid</span>
               )}
             </div>
             <h1 className="text-3xl md:text-4xl font-serif font-bold text-black">Booking Details</h1>
@@ -134,6 +153,11 @@ const BookingDetailsPage = () => {
             )}
             {printable && (
               <button type="button" onClick={() => window.print()} className="btn-unified px-6 py-2 text-xs">Print Voucher</button>
+            )}
+            {hasInvoice(pkg) && (
+              <button type="button" onClick={getInvoice} disabled={fetchingInvoice} className="btn-unified px-6 py-2 text-xs disabled:opacity-50">
+                {fetchingInvoice ? 'Downloading...' : 'Download Invoice'}
+              </button>
             )}
             {canCancel && (
               <button
@@ -310,8 +334,20 @@ const BookingDetailsPage = () => {
               </div>
               <p className="flex justify-between text-sm mt-3">
                 <span className="text-gray-600">Payment</span>
-                <span className="font-medium">{getPaymentLabel(pkg.paymentStatus)}</span>
+                <span className="font-medium">{getPaymentLabel(pkg)}</span>
               </p>
+              {amountPaid(pkg) > 0 && pkg.paymentStatus !== 'refunded' && (
+                <>
+                  <p className="flex justify-between text-sm mt-2">
+                    <span className="text-gray-600">Paid</span>
+                    <span className="font-medium">{formatMoney(amountPaid(pkg))}</span>
+                  </p>
+                  <p className="flex justify-between text-sm mt-2">
+                    <span className="text-gray-600">Balance due</span>
+                    <span className="font-bold">{formatMoney(balanceDue(pkg))}</span>
+                  </p>
+                </>
+              )}
 
               {pkg.status === 'draft' && (
                 <div className="no-print mt-6 space-y-3">

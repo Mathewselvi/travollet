@@ -105,7 +105,7 @@ const BookingSuccessPage = () => {
               <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider ${getStatusColor(booking)}`}>{getStatusLabel(booking)}</span>
             </Row>
             <Row label="Estimated Total">{formatMoney(booking.pricing?.grandTotal)}</Row>
-            <Row label="Payment">{getPaymentLabel(booking.paymentStatus)}</Row>
+            <Row label="Payment">{getPaymentLabel(booking)}</Row>
           </div>
 
           <div className="pt-4 flex flex-col gap-3">

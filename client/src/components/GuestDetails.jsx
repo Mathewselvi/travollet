@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 
-// Name, phone and optional email for visitors who send a request without an account. Uses the
+// Name, phone and email for visitors who send a request without an account. Uses the
 // label and field classes of the form it sits in, so it matches that page.
 const GuestDetails = ({ value, onChange, idPrefix, labelClass, fieldClass, hintClass = 'text-sm text-gray-400 mt-2', loginState, className = 'space-y-6' }) => {
   const set = (changes) => onChange({ ...value, ...changes });
@@ -32,7 +32,7 @@ const GuestDetails = ({ value, onChange, idPrefix, labelClass, fieldClass, hintC
       </div>
       <div>
         <label htmlFor={`${idPrefix}-email`} className={labelClass}>
-          Email <span className="normal-case font-normal text-gray-400">(optional)</span>
+          Email
         </label>
         <input
           id={`${idPrefix}-email`}
@@ -43,7 +43,7 @@ const GuestDetails = ({ value, onChange, idPrefix, labelClass, fieldClass, hintC
           onChange={(e) => set({ email: e.target.value })}
           className={fieldClass}
         />
-        <p className={hintClass}>For your booking details by email.</p>
+        <p className={hintClass}>For your booking confirmation and invoice.</p>
       </div>
       <p className="text-sm text-gray-500">
         No account needed. Have one?{' '}

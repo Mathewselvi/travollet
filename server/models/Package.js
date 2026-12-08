@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const { CHANNELS } = require('../utils/attribution');
 
+const PAYMENT_METHODS = ['upi', 'cash', 'bank', 'card', 'other'];
+
 // A booking (custom trip or tour package). Customers never pay online: a request is
 // confirmed by the team, and payment is collected offline (UPI / cash) and recorded by an admin.
 const packageSchema = new mongoose.Schema({
@@ -131,13 +133,36 @@ const packageSchema = new mongoose.Schema({
   requestExpiresAt: {
     type: Date
   },
-  // No online payments: 'pending' until an admin records an offline (UPI/cash) payment.
+  // No online payments: 'pending' until the payments the team records (UPI, cash, bank
+  // transfer) add up to the total, then 'paid'. An advance alone keeps it 'pending'.
   paymentStatus: {
     type: String,
     enum: ['pending', 'paid', 'failed', 'refunded'],
     default: 'pending'
   },
+  // When it became paid in full (the day the last payment came in).
   paidAt: {
+    type: Date
+  },
+  // Money received, entered by the team: usually an advance, then the balance.
+  payments: [{
+    amount: { type: Number, required: true, min: 0.01 },
+    method: { type: String, enum: PAYMENT_METHODS, default: 'upi' },
+    // UPI or bank reference, receipt number…
+    reference: { type: String, trim: true, maxlength: 100 },
+    // The day the money came in (a calendar date at UTC midnight, like trip dates).
+    paidOn: { type: Date, required: true },
+    recordedAt: { type: Date, default: Date.now }
+  }],
+  // Given with the first payment: TRV/26-27/001, counted per Indian financial year.
+  invoiceNumber: {
+    type: String,
+    trim: true
+  },
+  invoiceDate: {
+    type: Date
+  },
+  refundedAt: {
     type: Date
   },
   specialRequests: {
@@ -145,10 +170,12 @@ const packageSchema = new mongoose.Schema({
     trim: true,
     maxlength: 1000
   },
+  // Only admins see these (room numbers, driver name…), so they are never sent to customers.
   adminNotes: {
     type: String,
     trim: true,
-    maxlength: 2000
+    maxlength: 2000,
+    select: false
   },
   cancelledBy: {
     type: String,
@@ -174,6 +201,15 @@ const packageSchema = new mongoose.Schema({
     dropPoint: { type: String, trim: true },
     departureFlight: { type: String, trim: true },
     departureTime: { type: Date }
+  },
+  // Automatic emails already sent (see utils/dailyEmails.js), so none goes out twice.
+  reminderSentAt: {
+    type: Date,
+    select: false
+  },
+  expiryNoticeSentAt: {
+    type: Date,
+    select: false
   }
 }, {
   timestamps: true
@@ -185,5 +221,9 @@ packageSchema.index({ stayId: 1, checkInDate: 1, checkOutDate: 1 });
 packageSchema.index({ status: 1, checkInDate: 1 });
 packageSchema.index({ transportationId: 1, checkInDate: 1, checkOutDate: 1 });
 packageSchema.index({ createdAt: -1 });
+packageSchema.index({ invoiceNumber: 1 }, { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } });
+packageSchema.index({ 'payments.paidOn': 1 });
+
+packageSchema.statics.PAYMENT_METHODS = PAYMENT_METHODS;
 
 module.exports = mongoose.model('Package', packageSchema);

@@ -61,13 +61,18 @@ const AdminSetupStatus = () => {
             </Row>
             <Row ok={data.adminEmails.length > 0} label="Team alerts">
               {data.adminEmails.length
-                ? `New booking requests, enquiries and messages go to ${data.adminEmails.join(', ')}.`
+                ? `New booking requests, enquiries and messages go to ${data.adminEmails.join(', ')}, with a copy of every booking email a guest gets.`
                 : 'ADMIN_EMAIL is not set, so nobody is told about new booking requests.'}
             </Row>
             <Row ok={Boolean(data.websiteUrl)} label="Links in emails">
               {data.websiteUrl
                 ? `Password reset and email confirmation links open ${data.websiteUrl}.`
                 : 'CLIENT_URL is not set, so password reset and email confirmation links cannot be made.'}
+            </Row>
+            <Row ok={data.dailyEmails?.secretSet} label="Daily emails">
+              {data.dailyEmails?.secretSet
+                ? `Each morning guests get a reminder the day before their trip, guests whose request expired are told, and you get a summary of the day.${data.dailyEmails.lastRunAt ? ` Last run ${new Date(data.dailyEmails.lastRunAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}.` : ' Not run yet: the first run is tomorrow morning.'}`
+                : 'Off: add CRON_SECRET (any long random text) to turn on trip reminders, expired-request emails and your morning summary.'}
             </Row>
             <Row ok={data.googleSignIn} label="Google sign-in">
               {data.googleSignIn

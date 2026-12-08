@@ -21,4 +21,12 @@ const whatsappDigits = (phone) => {
   return normalised ? normalised.slice(1) : null;
 };
 
-module.exports = { normalisePhone, whatsappDigits };
+// '+919847012345' → '+91 98470 12345', for emails and invoices.
+const formatPhone = (value) => {
+  const phone = normalisePhone(value);
+  if (!phone) return String(value || '');
+  if (phone.startsWith('+91') && phone.length === 13) return `+91 ${phone.slice(3, 8)} ${phone.slice(8)}`;
+  return phone;
+};
+
+module.exports = { normalisePhone, whatsappDigits, formatPhone };

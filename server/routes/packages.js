@@ -4,7 +4,10 @@ const Package = require('../models/Package');
 const { auth, optionalAuth } = require('../middleware/auth');
 const { checkAvailability, dayNumber } = require('../utils/availability');
 const { calculateTripPricing, parseStartDate } = require('../utils/pricing');
-const { sendBookingRequestEmails, sendCustomerCancellationNotice } = require('../utils/bookingEmails');
+const { sendBookingRequestEmails, sendCustomerCancellationNotice, BOOKING_EMAIL_POPULATE } = require('../utils/bookingEmails');
+const { amountPaid, ensureInvoiceNumber, invoiceFileName } = require('../utils/payments');
+const { invoicePdf } = require('../utils/invoice');
+const { getSettings } = require('../utils/settings');
 const { rateLimit } = require('../utils/rateLimit');
 const { attributionFrom } = require('../utils/attribution');
 const {
@@ -158,6 +161,23 @@ router.get('/my-packages', auth, async (req, res) => {
     .sort({ createdAt: -1 });
 
   res.json(packages);
+});
+
+
+// The customer's invoice (PDF), once the team has recorded a payment.
+router.get('/:id/invoice', auth, async (req, res) => {
+  const query = findOwnBooking(req);
+  const booking = query && await query.populate(BOOKING_EMAIL_POPULATE);
+  if (!booking) return res.status(404).json({ message: 'Booking not found' });
+  if (amountPaid(booking) <= 0) return res.status(404).json({ message: 'Your invoice is ready once we have received a payment.' });
+  await ensureInvoiceNumber(booking);
+  const pdf = await invoicePdf(booking, await getSettings());
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${invoiceFileName(booking)}"`,
+    'Cache-Control': 'private, no-store'
+  });
+  res.send(pdf);
 });
 
 

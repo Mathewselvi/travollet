@@ -22,7 +22,8 @@ const requestExpiry = async ({ guest = false } = {}) => {
   return new Date(Date.now() + (guest ? Math.min(hours, GUEST_HOLD_HOURS) : hours) * HOUR_MS);
 };
 
-// Name, phone and optional email from someone booking without an account.
+// Name, phone and email from someone booking without an account. The email is needed for
+// the confirmation, the invoice and the trip reminder.
 const guestContact = (input) => {
   const raw = input && typeof input === 'object' ? input : {};
   const name = String(raw.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
@@ -30,8 +31,9 @@ const guestContact = (input) => {
   const email = String(raw.email || '').trim().toLowerCase();
   if (!name) throw new BookingInputError('Please enter your name.');
   if (!phone) throw new BookingInputError('Please enter a valid phone or WhatsApp number (add the country code if outside India).');
-  if (email && (email.length > 254 || !EMAIL_PATTERN.test(email))) throw new BookingInputError('That email address does not look right.');
-  return { name, phone, email: email || undefined };
+  if (!email) throw new BookingInputError('Please enter your email address, so we can send your booking confirmation.');
+  if (email.length > 254 || !EMAIL_PATTERN.test(email)) throw new BookingInputError('That email address does not look right.');
+  return { name, phone, email };
 };
 
 // The team needs a phone number to confirm. Uses the one sent with the request (and saves it
@@ -68,10 +70,10 @@ const tourPackageCost = async (tourPackageId, plan, guests) => {
   ]);
 };
 
-// Bookings as customers may see them: never with our buying price.
+// Bookings as customers may see them: never with our buying price or private notes.
 const forCustomer = (booking) => {
   const data = typeof booking?.toJSON === 'function' ? booking.toJSON() : { ...booking };
-  delete data.costTotal;
+  for (const field of ['costTotal', 'adminNotes', 'reminderSentAt', 'expiryNoticeSentAt']) delete data[field];
   return data;
 };
 

@@ -31,18 +31,23 @@ const emailStatus = () => ({
 
 // Sends an email and throws if it can't (Admin → Settings → Send a Test Email shows why).
 // Replies go to `replyTo`; otherwise to the admin address when emails are sent from another
-// account, so a customer who answers an email reaches the team.
-const deliverEmail = async (to, subject, html, { replyTo } = {}) => {
+// account, so a customer who answers an email reaches the team. `bcc` sends the team a
+// hidden copy; `attachments` are nodemailer attachments (the invoice PDF).
+const deliverEmail = async (to, subject, html, { replyTo, bcc = [], attachments = [] } = {}) => {
   const mailer = getTransporter();
   if (!mailer) throw new Error('Emails are not set up: SMTP_HOST, SMTP_USER and SMTP_PASS are needed on the server.');
   const from = smtp().user;
   const reply = replyTo || adminEmails().find((email) => email !== from.toLowerCase());
+  const recipients = new Set(String(to).toLowerCase().split(',').map((email) => email.trim()));
+  const copies = [...new Set(bcc.map((email) => String(email).trim().toLowerCase()))].filter((email) => email && !recipients.has(email));
   return mailer.sendMail({
     from: `"${String(process.env.EMAIL_FROM_NAME || 'Travollet').replace(/["\r\n]/g, '')}" <${from}>`,
     to,
     subject,
     html,
-    ...(reply ? { replyTo: reply } : {})
+    ...(reply ? { replyTo: reply } : {}),
+    ...(copies.length ? { bcc: copies } : {}),
+    ...(attachments.length ? { attachments } : {})
   });
 };
 

@@ -22,14 +22,20 @@ const {
 } = require('../utils/pricing');
 const { planPackage } = require('../utils/packagePlan');
 const {
-  sendBookingConfirmedEmail, sendBookingCancelledEmail, sendTripCompletedEmail, sendRefundEmail
+  loadBooking, contactOf, sendBookingConfirmedEmail, sendBookingCancelledEmail, sendTripCompletedEmail, sendRefundEmail,
+  sendPaymentReceivedEmail
 } = require('../utils/bookingEmails');
+const {
+  METHOD_LABELS, round2, indianDay, amountPaid, balanceDue, parsePaidOn, parseAmount, ensureInvoiceNumber, invoiceFileName
+} = require('../utils/payments');
+const { invoicePdf } = require('../utils/invoice');
+const { lastDailyRun } = require('../utils/dailyEmails');
 const { normalisePhone } = require('../utils/phone');
 const { getSettings, clearSettingsCache } = require('../utils/settings');
 const { channelFrom, CHANNELS } = require('../utils/attribution');
 const { requestExpiry, tourPackageCost, EMAIL_PATTERN } = require('../utils/bookingRequest');
 const { emailStatus, deliverEmail } = require('../utils/emailService');
-const { emailLayout, escapeHtml } = require('../utils/emailTemplates');
+const { emailLayout, escapeHtml, formatMoney } = require('../utils/emailTemplates');
 const { adminEmails, googleClientId } = require('../utils/authConfig');
 const { getClientUrl } = require('../utils/clientUrl');
 const { rateLimit } = require('../utils/rateLimit');
@@ -184,12 +190,43 @@ router.get('/upload-signature', (req, res) => {
 // ---------------------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------------------
-const sumTotal = (match) => Package.aggregate([
-  { $match: match },
-  { $group: { _id: null, total: { $sum: '$pricing.grandTotal' }, count: { $sum: 1 } } }
-]).then((rows) => rows[0] || { total: 0, count: 0 });
-
 const CONFIRMED = ['confirmed', 'completed'];
+const firstRow = (rows) => rows[0] || { total: 0, count: 0 };
+
+// Money still to collect on confirmed and completed trips: their totals minus what was paid.
+const stillToCollect = () => Package.aggregate([
+  { $match: { status: { $in: CONFIRMED }, paymentStatus: 'pending' } },
+  { $project: { balance: { $subtract: ['$pricing.grandTotal', { $sum: '$payments.amount' }] } } },
+  { $match: { balance: { $gt: 0 } } },
+  { $group: { _id: null, total: { $sum: '$balance' }, count: { $sum: 1 } } }
+]).then(firstRow);
+
+// Money that came in since `monthStart`: every payment dated this month. Bookings marked paid
+// before payments were itemised count with their total on the day they were marked paid.
+const receivedSince = (monthStart) => Package.aggregate([
+  {
+    $match: {
+      paymentStatus: { $ne: 'refunded' },
+      $or: [
+        { 'payments.paidOn': { $gte: monthStart } },
+        { paymentStatus: 'paid', 'payments.0': { $exists: false }, paidAt: { $gte: monthStart } }
+      ]
+    }
+  },
+  {
+    $project: {
+      amount: {
+        $cond: [
+          { $gt: [{ $size: { $ifNull: ['$payments', []] } }, 0] },
+          { $sum: { $map: { input: { $filter: { input: '$payments', as: 'p', cond: { $gte: ['$$p.paidOn', monthStart] } } }, as: 'p', in: '$$p.amount' } } },
+          '$pricing.grandTotal'
+        ]
+      }
+    }
+  },
+  { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } }
+]).then(firstRow);
+
 const hasCost = { $isNumber: '$costTotal' };
 const profitOf = { $subtract: ['$pricing.grandTotal', '$costTotal'] };
 
@@ -227,7 +264,9 @@ router.get('/dashboard', async (req, res) => {
   const now = new Date();
   const today = dayToDate(dayNumber(now));
   const weekAhead = new Date(today.getTime() + 7 * DAY_MS);
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  // This month in India; payment days are calendar dates, like trip dates.
+  const indianToday = dayToDate(indianDay(now));
+  const monthStart = new Date(Date.UTC(indianToday.getUTCFullYear(), indianToday.getUTCMonth(), 1));
 
   const [
     pendingRequests, expiredRequests, upcomingConfirmed, arrivalsThisWeek, unpaid, paidThisMonth,
@@ -239,8 +278,8 @@ router.get('/dashboard', async (req, res) => {
     Package.countDocuments({ ...expiredRequestFilter(now), checkInDate: { $gte: today } }),
     Package.countDocuments({ status: 'confirmed', checkInDate: { $gte: today } }),
     Package.countDocuments({ status: 'confirmed', checkInDate: { $gte: today, $lt: weekAhead } }),
-    sumTotal({ status: { $in: ['confirmed', 'completed'] }, paymentStatus: 'pending' }),
-    sumTotal({ paymentStatus: 'paid', paidAt: { $gte: monthStart } }),
+    stillToCollect(),
+    receivedSince(monthStart),
     Enquiry.countDocuments({ status: 'new' }),
     Message.countDocuments({ isAdmin: false, isRead: false }),
     Package.find({ status: { $ne: 'draft' } })
@@ -297,6 +336,9 @@ const BOOKING_POPULATE = [
   { path: 'sightseeingSchedule.sightseeing', select: 'name' }
 ];
 
+// Fields only admins see: our cost and the private notes.
+const ADMIN_FIELDS = '+costTotal +adminNotes';
+
 const TRANSITIONS = {
   draft: ['cancelled'],
   booked: ['confirmed', 'cancelled'],
@@ -310,7 +352,7 @@ const loadBookingOr404 = async (req, res) => {
     notFound(res, 'Booking');
     return null;
   }
-  const booking = await Package.findById(req.params.id).select('+costTotal');
+  const booking = await Package.findById(req.params.id).select(ADMIN_FIELDS);
   if (!booking) notFound(res, 'Booking');
   return booking;
 };
@@ -329,7 +371,7 @@ const recheck = (booking) => checkAvailability({
 
 router.get('/packages', async (req, res) => {
   const packages = await Package.find({ status: { $ne: 'draft' } })
-    .select('+costTotal')
+    .select(ADMIN_FIELDS)
     .populate(BOOKING_POPULATE)
     .sort({ createdAt: -1 });
   res.json(packages);
@@ -337,7 +379,7 @@ router.get('/packages', async (req, res) => {
 
 router.get('/packages/:id', async (req, res) => {
   if (!isId(req.params.id)) return notFound(res, 'Booking');
-  const booking = await Package.findById(req.params.id).select('+costTotal').populate(BOOKING_POPULATE);
+  const booking = await Package.findById(req.params.id).select(ADMIN_FIELDS).populate(BOOKING_POPULATE);
   if (!booking) return notFound(res, 'Booking');
   res.json(booking);
 });
@@ -374,7 +416,80 @@ router.put('/packages/:id/status', async (req, res) => {
   res.json({ message: `Booking ${status}`, package: await booking.populate(BOOKING_POPULATE) });
 });
 
-// Records an offline payment (UPI / bank transfer / cash). There is no payment gateway.
+// ---------------------------------------------------------------------------------------
+// Payments. Customers pay the team directly (UPI, bank transfer, cash); the team records each
+// amount here, usually an advance and later the balance. The first payment gives the booking
+// its invoice number, and the customer gets a receipt with the invoice attached.
+// ---------------------------------------------------------------------------------------
+const PAYABLE = ['booked', 'confirmed', 'completed'];
+
+const paymentInput = (input = {}) => ({
+  method: Object.hasOwn(METHOD_LABELS, input.method) ? input.method : 'upi',
+  reference: typeof input.reference === 'string' ? input.reference.trim().slice(0, 100) || undefined : undefined,
+  paidOn: parsePaidOn(input.paidOn),
+  recordedAt: new Date()
+});
+
+// paymentStatus and paidAt that go with the payments a booking has.
+const paidFields = (total, paid, lastPaidOn) => (paid >= total
+  ? { $set: { paymentStatus: 'paid', paidAt: lastPaidOn } }
+  : { $set: { paymentStatus: 'pending' }, $unset: { paidAt: 1 } });
+
+// Adds a payment if nobody changed the booking's payments meanwhile (a double click records it
+// once). Resolves to the updated booking, or null if it changed.
+const addPayment = async (booking, payment) => {
+  const total = booking.pricing.grandTotal;
+  const paid = round2(amountPaid(booking) + payment.amount);
+  const { $set, $unset } = paidFields(total, paid, payment.paidOn);
+  return Package.findOneAndUpdate(
+    { _id: booking._id, payments: { $size: booking.payments.length }, paymentStatus: { $ne: 'refunded' } },
+    { $push: { payments: payment }, $set, ...($unset ? { $unset } : {}) },
+    { returnDocument: 'after' }
+  ).select(ADMIN_FIELDS);
+};
+
+router.post('/packages/:id/payments', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  if (!PAYABLE.includes(booking.status)) throw new BookingInputError('Payments can be recorded for requests and for confirmed or completed bookings.');
+  if (booking.paymentStatus === 'refunded') throw new BookingInputError('This booking has been refunded.');
+  const balance = balanceDue(booking);
+  if (balance <= 0) throw new BookingInputError('This booking is already paid in full.');
+  const amount = parseAmount(req.body.amount);
+  if (amount > balance) throw new BookingInputError(`That is more than the balance of ${formatMoney(balance)}.`);
+
+  const updated = await addPayment(booking, { amount, ...paymentInput(req.body) });
+  if (!updated) return res.status(409).json({ message: 'This booking was just changed. Refresh the page and try again.' });
+  await ensureInvoiceNumber(updated);
+
+  const email = contactOf(updated).email;
+  const emailed = req.body.notifyCustomer !== false && email
+    ? await sendPaymentReceivedEmail(updated._id, updated.payments.at(-1)._id)
+    : false;
+  let message = `Payment of ${formatMoney(amount)} saved.`;
+  if (emailed) message += ` Receipt and invoice emailed to ${email}.`;
+  else if (req.body.notifyCustomer !== false) message += email ? ' The email could not be sent.' : ' No email on this booking: share the invoice on WhatsApp.';
+  res.status(201).json({ message, emailed: Boolean(emailed), package: await updated.populate(BOOKING_POPULATE) });
+});
+
+// Removes a payment entered by mistake.
+router.delete('/packages/:id/payments/:paymentId', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  if (booking.paymentStatus === 'refunded') throw new BookingInputError('This booking has been refunded, so its payments can no longer be changed.');
+  const payment = isId(req.params.paymentId) ? booking.payments.id(req.params.paymentId) : null;
+  if (!payment) return notFound(res, 'Payment');
+  payment.deleteOne();
+  if (amountPaid(booking) < booking.pricing.grandTotal) {
+    booking.paymentStatus = 'pending';
+    booking.paidAt = undefined;
+  }
+  await booking.save();
+  res.json({ message: 'Payment removed', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// Older shortcut, kept for the API: 'paid' records the whole balance as received today,
+// 'pending' removes every payment.
 router.put('/packages/:id/payment-status', async (req, res) => {
   const { paymentStatus } = req.body;
   if (!['pending', 'paid'].includes(paymentStatus)) {
@@ -386,23 +501,49 @@ router.put('/packages/:id/payment-status', async (req, res) => {
     return res.status(400).json({ message: 'This booking has already been refunded' });
   }
 
-  booking.paymentStatus = paymentStatus;
-  booking.paidAt = paymentStatus === 'paid' ? new Date() : undefined;
-  await booking.save();
-  res.json({ message: `Payment marked as ${paymentStatus}`, package: await booking.populate(BOOKING_POPULATE) });
+  let updated = booking;
+  if (paymentStatus === 'paid' && balanceDue(booking) > 0) {
+    updated = await addPayment(booking, { amount: balanceDue(booking), ...paymentInput({ method: req.body.method }) });
+    if (!updated) return res.status(409).json({ message: 'This booking was just changed. Refresh the page and try again.' });
+    await ensureInvoiceNumber(updated);
+  } else if (paymentStatus === 'pending') {
+    booking.payments = [];
+    booking.paymentStatus = 'pending';
+    booking.paidAt = undefined;
+    await booking.save();
+  }
+  res.json({ message: `Payment marked as ${paymentStatus}`, package: await updated.populate(BOOKING_POPULATE) });
 });
 
 router.put('/packages/:id/refund', async (req, res) => {
   const booking = await loadBookingOr404(req, res);
   if (!booking) return;
-  if (booking.paymentStatus !== 'paid') {
-    return res.status(400).json({ message: 'Only paid bookings can be refunded.' });
+  if (booking.paymentStatus === 'refunded') throw new BookingInputError('This booking has already been refunded.');
+  if (amountPaid(booking) <= 0) {
+    return res.status(400).json({ message: 'Only bookings with a payment can be refunded.' });
   }
 
   booking.paymentStatus = 'refunded';
+  booking.refundedAt = new Date();
   await booking.save();
   await sendRefundEmail(booking._id);
   res.json({ message: 'Refund recorded', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// The invoice as a PDF, once something has been paid.
+router.get('/packages/:id/invoice', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Booking');
+  const booking = await loadBooking(req.params.id);
+  if (!booking) return notFound(res, 'Booking');
+  if (amountPaid(booking) <= 0) throw new BookingInputError('Record a payment first: the invoice shows what has been received.');
+  await ensureInvoiceNumber(booking);
+  const pdf = await invoicePdf(booking, await getSettings());
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${invoiceFileName(booking)}"`,
+    'Cache-Control': 'private, no-store'
+  });
+  res.send(pdf);
 });
 
 // Guest left early: shorten the stay (frees the remaining nights) and complete the booking.
@@ -538,12 +679,24 @@ router.post('/packages', async (req, res) => {
   }
 
   const { availability, ...tripData } = trip;
+
+  // Money already received: body.payment = { amount, method, reference, paidOn }, the amount
+  // left empty for the whole total. The older paymentStatus: 'paid' means paid in full.
+  const total = tripData.pricing.grandTotal;
+  const received = body.payment && typeof body.payment === 'object' ? body.payment : (body.paymentStatus === 'paid' ? {} : null);
+  let payment = null;
+  if (received && total > 0) {
+    const amount = received.amount === undefined || received.amount === null || received.amount === '' ? total : parseAmount(received.amount);
+    if (amount > total) throw new BookingInputError(`The amount received is more than the total of ${formatMoney(total)}.`);
+    payment = { amount, ...paymentInput(received) };
+  }
+
   if (!availability.available && !body.force) {
     return res.status(409).json({ message: availability.message, canForce: true });
   }
 
   const status = body.status === 'confirmed' ? 'confirmed' : 'booked';
-  const paid = body.paymentStatus === 'paid';
+  const paid = Boolean(payment && payment.amount >= total);
   const account = email ? await User.findOne({ email, emailVerified: true }) : null;
 
   const booking = await Package.create({
@@ -554,12 +707,15 @@ router.post('/packages', async (req, res) => {
     channel: channelFrom(body.channel),
     status,
     requestExpiresAt: status === 'booked' ? await requestExpiry() : undefined,
+    payments: payment ? [payment] : [],
     paymentStatus: paid ? 'paid' : 'pending',
-    paidAt: paid ? new Date() : undefined,
+    paidAt: paid ? payment.paidOn : undefined,
     specialRequests: typeof body.specialRequests === 'string' ? body.specialRequests.trim().slice(0, 1000) : undefined,
     adminNotes: typeof body.adminNotes === 'string' ? body.adminNotes.trim().slice(0, 2000) : undefined
   });
 
+  if (payment) await ensureInvoiceNumber(booking);
+  // The confirmation carries the invoice when money was received.
   if (status === 'confirmed' && email && body.notifyCustomer) {
     await sendBookingConfirmedEmail(booking._id);
   }
@@ -632,14 +788,21 @@ router.put('/settings', async (req, res) => {
 // Emails and sign-in (Admin → Settings): what the server is set up for, and a test email.
 // These come from the server's environment variables, so they are shown here, not edited.
 // ---------------------------------------------------------------------------------------
-router.get('/setup-status', (req, res) => {
+router.get('/setup-status', async (req, res) => {
   const email = emailStatus();
+  const daily = await lastDailyRun();
   res.json({
     googleSignIn: Boolean(googleClientId()),
     email: email.configured,
     emailFrom: email.from,
     adminEmails: adminEmails(),
-    websiteUrl: getClientUrl() || ''
+    websiteUrl: getClientUrl() || '',
+    // The morning emails (trip reminders, expired requests, the team's summary).
+    dailyEmails: {
+      secretSet: Boolean(String(process.env.CRON_SECRET || '').trim()),
+      lastRunAt: daily?.ranAt || null,
+      lastResult: daily?.result || null
+    }
   });
 });
 

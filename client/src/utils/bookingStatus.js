@@ -1,3 +1,5 @@
+import { paymentState } from './payments';
+
 // Customer-facing wording for bookings. Internally 'booked' means "request sent, the team has
 // not confirmed it yet", so it must never look final. A request past its hold time is "expired".
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -58,11 +60,12 @@ export const singleItemKind = (booking) => {
   return 'Pickup & drop';
 };
 
-export const getPaymentLabel = (paymentStatus) => ({
+// What the customer has paid: 'Paid', 'Advance paid', 'Refunded' or 'Pay later'.
+export const getPaymentLabel = (booking) => ({
   paid: 'Paid',
-  refunded: 'Refunded',
-  failed: 'Payment failed'
-}[paymentStatus] || 'Pay later');
+  advance: 'Advance paid',
+  refunded: 'Refunded'
+}[paymentState(booking)] || 'Pay later');
 
 // Same rule as the server: requests any time, confirmed trips until the check-in day.
 export const canCustomerCancel = (booking) => {

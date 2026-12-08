@@ -18,7 +18,10 @@ Object.assign(process.env, {
 const sent = [];
 let emailRefused = false;
 const emailPath = require.resolve(path.join(SERVER, 'utils/emailService.js'));
-const record = async (to, subject, html, options = {}) => { sent.push({ to, subject, html, replyTo: options.replyTo }); return {}; };
+const record = async (to, subject, html, options = {}) => {
+  sent.push({ to, subject, html, replyTo: options.replyTo, bcc: options.bcc || [], attachments: options.attachments || [] });
+  return {};
+};
 require.cache[emailPath] = { id: emailPath, filename: emailPath, loaded: true, exports: {
   sendEmail: record,
   deliverEmail: async (...args) => {
@@ -457,7 +460,10 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
   });
   await test('setup status shows what the server is set up for, without secrets; admins only', async () => {
     const r = await call('GET', '/admin/setup-status', undefined, adminToken);
-    assert.deepEqual(r.data, { googleSignIn: true, email: true, emailFrom: 'noreply@test.invalid', adminEmails: ['admin-inbox@test.invalid'], websiteUrl: 'https://example-site.test' });
+    assert.deepEqual(r.data, {
+      googleSignIn: true, email: true, emailFrom: 'noreply@test.invalid', adminEmails: ['admin-inbox@test.invalid'], websiteUrl: 'https://example-site.test',
+      dailyEmails: { secretSet: false, lastRunAt: null, lastResult: null }
+    });
     assert.equal((await call('GET', '/admin/setup-status', undefined, raviToken)).status, 403);
     assert.equal((await call('GET', '/admin/dashboard', undefined, adminToken)).data.emailReady, true);
   });
@@ -632,24 +638,31 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.match(adminMail.html, /Just Kolukkumalai Sunrise Jeep/);
     assert.match(adminMail.html, /Meta ads \(Facebook \/ Instagram\) \(campaign: dec-munnar\)/);
   });
-  await test('guest: name and a valid phone are required; an expired session is not treated as a guest', async () => {
+  await test('guest: name, a valid phone and an email are required; an expired session is not treated as a guest', async () => {
     const trip = { numberOfPeople: 1, checkInDate: day(61), checkOutDate: day(62), sightseeingSchedule: [{ sightseeing: tea._id, date: day(61) }] };
-    const noName = await call('POST', '/packages/request', { ...trip, customer: { phone: '9895022222' } });
+    const noName = await call('POST', '/packages/request', { ...trip, customer: { phone: '9895022222', email: 'x@test.invalid' } });
     assert.equal(noName.status, 400); assert.match(noName.data.message, /your name/);
-    const badPhone = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '12' } });
+    const badPhone = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '12', email: 'x@test.invalid' } });
     assert.equal(badPhone.status, 400); assert.match(badPhone.data.message, /phone/);
-    const expired = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '9895022222' } }, 'not-a-valid-token');
+    const noEmail = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '9895022222' } });
+    assert.equal(noEmail.status, 400); assert.match(noEmail.data.message, /email address/);
+    const badEmail = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '9895022222', email: 'not-an-email' } });
+    assert.equal(badEmail.status, 400); assert.match(badEmail.data.message, /does not look right/);
+    const expired = await call('POST', '/packages/request', { ...trip, customer: { name: 'X', phone: '9895022222', email: 'x@test.invalid' } }, 'not-a-valid-token');
     assert.equal(expired.status, 401);
   });
   await test('guest: a tour package without an account', async () => {
     sent.length = 0;
-    const r = await call('POST', `/tour-packages/${familyTour._id}/book`, { checkInDate: day(65), numberOfPeople: 2, customer: { name: 'Joseph', phone: '+971 50 123 4567' } });
+    const noEmail = await call('POST', `/tour-packages/${familyTour._id}/book`, { checkInDate: day(65), numberOfPeople: 2, customer: { name: 'Joseph', phone: '+971 50 123 4567' } });
+    assert.equal(noEmail.status, 400);
+    const r = await call('POST', `/tour-packages/${familyTour._id}/book`, { checkInDate: day(65), numberOfPeople: 2, customer: { name: 'Joseph', phone: '+971 50 123 4567', email: 'joseph@test.invalid' } });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.userId, undefined);
     assert.equal(r.data.customer.phone, '+971501234567');
     assert.equal(r.data.tourPackageId.title, 'Family Tea Trails');
     assert.equal('costTotal' in r.data, false);
-    assert.equal(sent.length, 1, 'no email given, so only the team is emailed');
+    assert.equal(sent.length, 2, 'the guest and the team are emailed');
+    assert.deepEqual(sent.find((e) => e.to === 'joseph@test.invalid').bcc, [], 'the team gets its own alert, not a copy');
     assert.equal((await call('POST', `/tour-packages/${familyTour._id}/book`, { checkInDate: day(65), numberOfPeople: 2 })).status, 400);
   });
   await test('buying prices: only admins see them', async () => {
@@ -769,6 +782,176 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal(await Message.countDocuments({ isAdmin: false, isRead: false }), 0);
   });
 
+
+  console.log('\nPayments, invoices and daily emails');
+  const getFile = async (url, token) => {
+    const res = await fetch(base + url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    return { status: res.status, type: res.headers.get('content-type'), disposition: res.headers.get('content-disposition'), body: Buffer.from(await res.arrayBuffer()) };
+  };
+  const { rupeesInWords } = require(path.join(SERVER, 'utils/invoice'));
+  const { financialYear, indianDay } = require(path.join(SERVER, 'utils/payments'));
+  const { dayToDate } = require(path.join(SERVER, 'utils/availability'));
+  let paidBookingId;
+  await test('amounts in words use lakhs and crores; invoices are numbered per Indian financial year', async () => {
+    assert.equal(rupeesInWords(3000), 'Rupees Three Thousand Only');
+    assert.equal(rupeesInWords(1500), 'Rupees One Thousand Five Hundred Only');
+    assert.equal(rupeesInWords(125000), 'Rupees One Lakh Twenty Five Thousand Only');
+    assert.equal(rupeesInWords(120000000), 'Rupees Twelve Crore Only');
+    assert.equal(rupeesInWords(1234.5), 'Rupees One Thousand Two Hundred Thirty Four and Fifty Paise Only');
+    assert.equal(financialYear(new Date('2027-03-31T18:29:00Z')), '26-27', '11:59 pm on 31 March in India');
+    assert.equal(financialYear(new Date('2027-03-31T18:31:00Z')), '27-28', 'just after midnight, 1 April in India');
+  });
+  await test('payments: an advance, then the balance; receipts carry the invoice and go to the team too', async () => {
+    await User.updateOne({ email: 'asha@test.invalid' }, { emailVerified: true });
+    sent.length = 0;
+    const created = await call('POST', '/admin/packages', {
+      customer: { name: 'Asha', phone: '9847012345', email: 'asha@test.invalid' }, stayId: stay._id, numberOfPeople: 2,
+      checkInDate: day(120), checkOutDate: day(122), status: 'confirmed', channel: 'instagram', adminNotes: 'Room 4, driver Biju'
+    }, adminToken);
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    paidBookingId = created.data.package._id;
+    assert.equal(created.data.package.pricing.grandTotal, 5000);
+    assert.equal(sent.length, 0, 'no email unless asked');
+
+    const advance = await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 1500, method: 'upi', reference: 'UPI 4521' }, adminToken);
+    assert.equal(advance.status, 201, JSON.stringify(advance.data));
+    assert.equal(advance.data.package.paymentStatus, 'pending');
+    assert.equal(advance.data.package.payments.length, 1);
+    assert.match(advance.data.package.invoiceNumber, /^TRV\/\d\d-\d\d\/\d{3}$/);
+    assert.match(advance.data.message, /emailed to asha@test\.invalid/);
+    const receipt = sent.find((e) => e.to === 'asha@test.invalid');
+    assert.match(receipt.subject, /Payment received: ₹1,500/);
+    assert.deepEqual(receipt.bcc, ['admin-inbox@test.invalid']);
+    assert.match(receipt.html, /Balance due/); assert.match(receipt.html, /₹3,500/);
+    assert.equal(receipt.attachments[0].contentType, 'application/pdf');
+    assert.equal(receipt.attachments[0].content.subarray(0, 5).toString(), '%PDF-');
+    assert.equal(receipt.attachments[0].filename, `Travollet-Invoice-${advance.data.package.invoiceNumber.replace(/\//g, '-')}.pdf`);
+
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 9999 }, adminToken)).status, 400, 'more than the balance');
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 0 }, adminToken)).status, 400);
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 100, paidOn: day(5) }, adminToken)).status, 400, 'not in the future');
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 100 }, ashaToken)).status, 403);
+
+    sent.length = 0;
+    const rest = await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 3500, method: 'cash', notifyCustomer: false }, adminToken);
+    assert.equal(rest.status, 201, JSON.stringify(rest.data));
+    assert.equal(rest.data.package.paymentStatus, 'paid');
+    assert.ok(rest.data.package.paidAt);
+    assert.equal(rest.data.package.invoiceNumber, advance.data.package.invoiceNumber, 'one booking, one invoice number');
+    assert.equal(sent.length, 0, 'no email when the team says so');
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 1 }, adminToken)).status, 400, 'already paid in full');
+  });
+  await test('invoice PDF: admins and the booking\'s own customer; nobody else', async () => {
+    const admin = await getFile(`/admin/packages/${paidBookingId}/invoice`, adminToken);
+    assert.equal(admin.status, 200);
+    assert.equal(admin.type, 'application/pdf');
+    assert.match(admin.disposition, /attachment; filename="Travollet-Invoice-TRV-\d\d-\d\d-\d{3}\.pdf"/);
+    assert.equal(admin.body.subarray(0, 5).toString(), '%PDF-');
+    const own = await getFile(`/packages/${paidBookingId}/invoice`, ashaToken);
+    assert.equal(own.status, 200); assert.equal(own.body.subarray(0, 5).toString(), '%PDF-');
+    assert.equal((await getFile(`/packages/${paidBookingId}/invoice`, raviToken)).status, 404);
+    assert.equal((await getFile(`/packages/${paidBookingId}/invoice`)).status, 401);
+    assert.equal((await call('GET', `/admin/packages/${guestBookingId}/invoice`, undefined, adminToken)).status, 400, 'nothing paid yet');
+  });
+  await test('private notes stay private: customers never get them', async () => {
+    const mine = await call('GET', `/packages/${paidBookingId}`, undefined, ashaToken);
+    assert.equal(mine.status, 200);
+    assert.equal(mine.data.adminNotes, undefined);
+    assert.equal(mine.data.costTotal, undefined);
+    assert.ok(!(await call('GET', '/packages/my-packages', undefined, ashaToken)).data.some((b) => 'adminNotes' in b));
+    assert.equal((await call('GET', `/admin/packages/${paidBookingId}`, undefined, adminToken)).data.adminNotes, 'Room 4, driver Biju');
+    const listed = (await call('GET', '/admin/packages', undefined, adminToken)).data.find((b) => b._id === paidBookingId);
+    assert.equal(listed.adminNotes, 'Room 4, driver Biju');
+  });
+  await test('dashboard: money received counts each payment; still to collect is what is left', async () => {
+    const d = (await call('GET', '/admin/dashboard', undefined, adminToken)).data;
+    const before = d.paidThisMonth;
+    const payments = (await call('GET', `/admin/packages/${paidBookingId}`, undefined, adminToken)).data.payments;
+    const removed = await call('DELETE', `/admin/packages/${paidBookingId}/payments/${payments[1]._id}`, undefined, adminToken);
+    assert.equal(removed.status, 200, JSON.stringify(removed.data));
+    assert.equal(removed.data.package.paymentStatus, 'pending');
+    assert.equal(removed.data.package.paidAt, undefined);
+    const after = (await call('GET', '/admin/dashboard', undefined, adminToken)).data;
+    assert.equal(after.paidThisMonth, before - 3500);
+    assert.equal(after.unpaidAmount, d.unpaidAmount + 3500);
+    assert.equal((await call('DELETE', `/admin/packages/${paidBookingId}/payments/${payments[1]._id}`, undefined, adminToken)).status, 404);
+  });
+  await test('refund: the amount paid goes back; payments are then locked', async () => {
+    sent.length = 0;
+    const r = await call('PUT', `/admin/packages/${paidBookingId}/refund`, {}, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.package.paymentStatus, 'refunded');
+    assert.ok(r.data.package.refundedAt);
+    const email = sent.find((e) => e.to === 'asha@test.invalid');
+    assert.match(email.html, /Amount refunded:<\/strong> ₹1,500/);
+    assert.deepEqual(email.bcc, ['admin-inbox@test.invalid']);
+    assert.equal((await call('POST', `/admin/packages/${paidBookingId}/payments`, { amount: 100 }, adminToken)).status, 400);
+    assert.equal((await call('PUT', `/admin/packages/${paidBookingId}/refund`, {}, adminToken)).status, 400);
+    const pdf = await getFile(`/admin/packages/${paidBookingId}/invoice`, adminToken);
+    assert.equal(pdf.status, 200, 'a refunded booking keeps its invoice');
+  });
+  await test('phone booking paid on the spot: the confirmation carries the invoice', async () => {
+    sent.length = 0;
+    const r = await call('POST', '/admin/packages', {
+      customer: { name: 'Divya', phone: '9847055555', email: 'divya@test.invalid' }, transportationId: cab._id, numberOfPeople: 2,
+      checkInDate: day(130), checkOutDate: day(132), status: 'confirmed', channel: 'whatsapp', notifyCustomer: true,
+      payment: { amount: 2000, method: 'cash' }
+    }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.package.payments[0].amount, 2000);
+    assert.equal(r.data.package.paymentStatus, 'pending');
+    assert.match(r.data.package.invoiceNumber, /^TRV\//);
+    const email = sent.find((e) => e.to === 'divya@test.invalid');
+    assert.match(email.subject, /Booking confirmed/);
+    assert.match(email.html, /The balance of <strong>₹4,000<\/strong> is payable on or before/);
+    assert.equal(email.attachments.length, 1);
+    assert.deepEqual(email.bcc, ['admin-inbox@test.invalid']);
+    const tooMuch = await call('POST', '/admin/packages', {
+      customer: { name: 'Divya', phone: '9847055555' }, transportationId: cab._id, numberOfPeople: 2,
+      checkInDate: day(140), checkOutDate: day(141), status: 'confirmed', channel: 'whatsapp', payment: { amount: 99999 }
+    }, adminToken);
+    assert.equal(tooMuch.status, 400);
+  });
+  await test('daily job: needs CRON_SECRET; reminders, expiry notices and the team summary go out once', async () => {
+    assert.equal((await call('GET', '/cron/daily')).status, 503);
+    process.env.CRON_SECRET = 'cron-secret-for-tests';
+    assert.equal((await call('GET', '/cron/daily')).status, 401);
+    assert.equal((await call('GET', '/cron/daily', undefined, 'wrong-secret')).status, 401);
+
+    const today = indianDay(new Date());
+    const base = { numberOfPeople: 2, numberOfRooms: 1, numberOfDays: 2, stayId: stay._id, pricing: { stayTotal: 5000, grandTotal: 5000 } };
+    await Package.create({ ...base, customer: { name: 'Kiran', phone: '+919847066666', email: 'kiran@test.invalid' }, status: 'confirmed', checkInDate: dayToDate(today + 1), checkOutDate: dayToDate(today + 3), payments: [{ amount: 1000, paidOn: dayToDate(today) }] });
+    await Package.create({ ...base, customer: { name: 'Later', phone: '+919847077777', email: 'later@test.invalid' }, status: 'confirmed', checkInDate: dayToDate(today + 5), checkOutDate: dayToDate(today + 6) });
+    await Package.create({ ...base, customer: { name: 'Nisha', phone: '+919847088888', email: 'nisha@test.invalid' }, status: 'booked', requestExpiresAt: new Date(Date.now() - 3600000), checkInDate: dayToDate(today + 20), checkOutDate: dayToDate(today + 21) });
+    await Package.create({ ...base, customer: { name: 'Old', phone: '+919847099999', email: 'old@test.invalid' }, status: 'booked', requestExpiresAt: new Date(Date.now() - 10 * DAY), checkInDate: dayToDate(today + 20), checkOutDate: dayToDate(today + 21) });
+
+    sent.length = 0;
+    const run = await call('GET', '/cron/daily', undefined, 'cron-secret-for-tests');
+    assert.equal(run.status, 200, JSON.stringify(run.data));
+    assert.ok(run.data.reminders >= 1);
+    assert.equal(run.data.summary, 'sent');
+    const reminder = sent.find((e) => e.to === 'kiran@test.invalid');
+    assert.match(reminder.subject, /Your trip starts tomorrow/);
+    assert.match(reminder.html, /Balance to pay:<\/strong> ₹4,000/);
+    assert.deepEqual(reminder.bcc, ['admin-inbox@test.invalid']);
+    assert.ok(!sent.some((e) => e.to === 'later@test.invalid'), 'trips further away wait');
+    const expiry = sent.find((e) => e.to === 'nisha@test.invalid');
+    assert.match(expiry.subject, /no longer on hold/);
+    assert.ok(!sent.some((e) => e.to === 'old@test.invalid'), 'requests that expired long ago are left alone');
+    const summary = sent.find((e) => e.to === 'admin-inbox@test.invalid');
+    assert.match(summary.subject, /^Daily summary .*tomorrow/);
+    assert.match(summary.html, /Kiran/); assert.match(summary.html, /Collect ₹4,000/); assert.match(summary.html, /Nisha/);
+
+    sent.length = 0;
+    const again = await call('GET', '/cron/daily', undefined, 'cron-secret-for-tests');
+    assert.deepEqual(again.data, { ok: true, reminders: 0, expiryNotices: 0, summary: 'already sent' });
+    assert.equal(sent.length, 0, 'nothing is sent twice');
+    const status = (await call('GET', '/admin/setup-status', undefined, adminToken)).data.dailyEmails;
+    assert.equal(status.secretSet, true);
+    assert.ok(status.lastRunAt);
+    delete process.env.CRON_SECRET;
+  });
+
   console.log('\nEmail sending');
   await test('emails come from SMTP_USER; customers\' replies go to the admin address; team emails reply to the customer', async () => {
     const stand_in = require.cache[emailPath];
@@ -785,6 +968,11 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
       assert.equal(outbox[0].replyTo, 'admin-inbox@test.invalid');
       assert.equal(outbox[1].replyTo, 'guest@test.invalid');
       assert.deepEqual(real.emailStatus(), { configured: true, from: 'noreply@test.invalid' });
+      await real.sendEmail('guest@test.invalid', 'Receipt', '<p>x</p>', { bcc: ['Admin-Inbox@test.invalid', 'GUEST@test.invalid'], attachments: [{ filename: 'a.pdf', content: Buffer.from('%PDF') }] });
+      assert.deepEqual(outbox[2].bcc, ['admin-inbox@test.invalid'], 'the team gets a hidden copy; the guest is not copied twice');
+      assert.equal(outbox[2].attachments[0].filename, 'a.pdf');
+      assert.equal(outbox[0].bcc, undefined, 'no copies unless asked');
+      outbox.length = 2;
       process.env.ADMIN_EMAIL = 'NoReply@test.invalid';
       await real.sendEmail('guest@test.invalid', 'Same account', '<p>x</p>');
       assert.equal(outbox[2].replyTo, undefined, 'no reply-to when the admin address is the sending account');
