@@ -118,7 +118,7 @@ export const adminAPI = {
   sendAdminMessage: (conversationId, content) => api.post(`/chat/conversations/${conversationId}/messages`, { content }),
   markConversationRead: (conversationId) => api.put(`/chat/conversations/${conversationId}/read`),
 
-  getUploadSignature: () => api.get('/admin/upload-signature'),
+  getUploadSignature: (kind) => api.get('/admin/upload-signature', { params: kind ? { kind } : undefined }),
   addGalleryImages: (images, caption) => api.post('/gallery', { images, caption }),
   deleteImage: (id) => api.delete(`/gallery/${id}`),
 
@@ -141,6 +141,7 @@ export const galleryAPI = {
 export const contentAPI = {
   getAllContent: () => api.get('/content'),
   updateContent: (key, imageUrl) => api.put(`/content/${key}`, { imageUrl }),
+  removeContent: (key) => api.delete(`/content/${key}`),
   initialize: () => api.post('/content/initialize'),
 };
 

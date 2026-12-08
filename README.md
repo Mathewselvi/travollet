@@ -6,7 +6,7 @@ Website and admin panel for a Munnar trip-planning business. Customers enter the
 
 **For customers**
 - The original Travollet look: full-screen photos, Poppins type, black and gold, scroll animations, and a welcome tour on the first visit
-- Home page: a Munnar photo with the title "Discover Munnar with Travollet" and the search card (check-in, check-out, travellers; one bar on laptops), then "Our Services": photo cards for Stays, Jeep Safaris, Packages and Bike Rentals. On phones and tablets the cards slide left in one row (they stop while touched, and stand still for visitors who ask their phone for less motion); on laptops they stand side by side. Below: the three travel styles (Basic, Premium, Luxury), the story section and the photo gallery
+- Home page: a Munnar photo with the title "Discover Munnar with Travollet" and the search card (check-in, check-out, travellers; one bar on laptops), then "Our Services": photo cards for Stays, Jeep Safaris, Packages and Bike Rentals. On phones and tablets the cards slide left in one row, and visitors can also drag or swipe them by hand (the row glides on, holds still for a moment, then slides again; it stands still for visitors who ask their phone for less motion); on laptops they stand side by side. Below: the three travel styles (Basic, Premium, Luxury), which slide and can be dragged the same way on phones, the story section and the photo gallery
 - Search results for those dates: packages that fit ("Matches your dates" or "Fits inside your dates") with the total for the group, a "Build Your Own Trip" link with the dates filled in, and stays, experiences and vehicles that can be requested on their own
 - No account needed to send a request: name and phone are enough (email optional). Customers with an account see the trip in My Journeys
 - Packages: details page, then a booking step with live availability and the total for the group
@@ -24,6 +24,7 @@ Website and admin panel for a Munnar trip-planning business. Customers enter the
 - Bookings: confirm / cancel / complete, mark paid (offline), record refunds, private notes, cost and profit, where the customer came from, early checkout, add phone/WhatsApp bookings by hand, one-tap call/WhatsApp to the customer
 - Packages (with day-by-day plan, inclusions, "best for"), stays, transport, experiences, destinations, pickup vehicles, with photo upload straight to Cloudinary and blocked dates
 - Enquiries, newsletter subscribers, messages, gallery, site images, and business settings (phone, WhatsApp, email, address, social links, Google review link, how long requests hold rooms)
+- Site Content → **Home: main banner video**: upload a short video (MP4, MOV or WEBM, up to 100 MB) that plays muted on a loop over the home page banner photo, with a pause button. Cloudinary prepares it within a few minutes; until then, and for visitors who prefer reduced motion or save mobile data, the photo shows. **Remove Video** brings the photo back and deletes the file from Cloudinary
 - My Account: your name, how you sign in, change your password (or add one if you sign in with Google), or email yourself a reset link
 - Settings → Emails & Google Sign-in: shows whether emails, team alerts, email links and Google sign-in are set up on the server, with a **Send a Test Email** button that explains what is wrong if Gmail refuses
 
@@ -144,12 +145,12 @@ You can change the source on any booking if the customer tells you otherwise.
 ## Tests
 
 ```bash
-cd server && npm test          # 68 API tests on a throwaway in-memory database
+cd server && npm test          # 69 API tests on a throwaway in-memory database
 
 cd e2e
 npm install
 npx playwright install chromium   # once
-npm test                          # 101 browser tests: every page, customer and admin journeys, Google sign-in, My Account, phone layouts, scrolling, the home service cards, the menu bar
+npm test                          # 109 browser tests: every page, customer and admin journeys, Google sign-in, My Account, phone layouts, scrolling, the moving home cards (dragging, taps, keyboard), the home page video, the menu bar
 ```
 
 Neither touches your real database or sends real email. The first run downloads a MongoDB binary (about 100 MB). Browser screenshots are saved in `e2e/.output/screenshots`.

@@ -207,28 +207,18 @@ select:disabled {
   animation-play-state: paused;
 }
 
-/* Home "Our Services" cards on phones and tablets: one row sliding slowly to the left, round and
-   round (the cards are drawn twice, so the loop has no gap). It holds still while touched, hovered
-   or off screen. Laptops show the four cards side by side without motion. */
-@keyframes service-slide {
-  from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
+/* Rows of cards on the home page that slide slowly to the left, round and round, and that people can
+   drag or swipe by hand (useMovingRow.js moves them; the cards are drawn twice, so the loop has no
+   gap). While a row moves, sideways swipes move the row and up-and-down swipes still scroll the page. */
+.moving-row.is-moving {
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.service-track {
-  animation: service-slide 34s linear infinite;
-}
-
-.service-track:hover,
-.service-track:active,
-.service-row.is-offscreen .service-track {
-  animation-play-state: paused;
-}
-
-@media (min-width: 1024px) {
-  .service-track {
-    animation: none;
-  }
+.moving-row.is-dragging,
+.moving-row.is-dragging * {
+  cursor: grabbing;
 }
 
 @keyframes kenBurns {
@@ -247,16 +237,12 @@ select:disabled {
     filter: none;
   }
 
-  /* No sliding: the service cards become a row you swipe yourself. */
-  .service-track {
-    animation: none !important;
-  }
-
-  .service-row {
+  /* No sliding: the rows of moving cards become rows you swipe yourself, without the copies. */
+  .moving-row {
     overflow-x: auto;
   }
 
-  .service-track [data-copy] {
+  .moving-track [data-copy] {
     display: none;
   }
 

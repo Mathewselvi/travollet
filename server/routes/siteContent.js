@@ -1,6 +1,7 @@
 const express = require('express');
 const SiteContent = require('../models/SiteContent');
 const { adminAuth } = require('../middleware/auth');
+const { cloudinary, UPLOAD_FOLDER } = require('../config/cloudinary');
 
 const router = express.Router();
 
@@ -30,7 +31,27 @@ const DEFAULTS = [
     { key: 'category_luxury_hero', label: 'Luxury stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1920&q=80' }
 ];
 
+// Optional videos, kept in the same collection (the address is stored in imageUrl). There is no
+// default: without one the page shows its photo, and the admin can remove the video again.
+const VIDEOS = [
+    { key: 'home_hero_video', label: 'Home: main banner video', section: 'Home Page' }
+];
+
 const isImageUrl = (url) => typeof url === 'string' && (/^https:\/\/\S+$/i.test(url) || /^\/images\/[\w./-]+$/.test(url));
+
+// Only videos uploaded to Cloudinary: the website's security rules let videos play from there alone.
+const CLOUDINARY_VIDEO = /^https:\/\/res\.cloudinary\.com\/([\w-]+)\/video\/upload\/(?:v\d+\/)?([\w./-]+)\.(?:mp4|mov|webm|m4v)$/i;
+
+// Deletes a replaced or removed video from Cloudinary (videos are big). Only our own uploads.
+const deleteVideo = async (url) => {
+    const [, cloud, publicId] = CLOUDINARY_VIDEO.exec(url || '') || [];
+    if (!publicId || cloud !== process.env.CLOUDINARY_CLOUD_NAME || !publicId.startsWith(`${UPLOAD_FOLDER}/`)) return;
+    try {
+        await cloudinary.uploader.destroy(publicId, { resource_type: 'video', invalidate: true });
+    } catch (err) {
+        console.warn(`Failed to delete the old video from Cloudinary: ${err.message}`);
+    }
+};
 
 
 router.get('/', async (req, res) => {
@@ -42,21 +63,36 @@ router.get('/', async (req, res) => {
 // Body: { imageUrl } — the admin's browser has already uploaded the file to Cloudinary.
 router.put('/:key', adminAuth, async (req, res) => {
     const imageUrl = typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
-    if (!isImageUrl(imageUrl)) {
-        return res.status(400).json({ message: 'Please upload an image first.' });
+    const video = VIDEOS.find((item) => item.key === req.params.key);
+    if (video ? !CLOUDINARY_VIDEO.test(imageUrl) : !isImageUrl(imageUrl)) {
+        return res.status(400).json({ message: video ? 'Please upload a video first.' : 'Please upload an image first.' });
     }
 
     let content = await SiteContent.findOne({ key: req.params.key });
     if (!content) {
-        const known = DEFAULTS.find((item) => item.key === req.params.key);
+        const known = video || DEFAULTS.find((item) => item.key === req.params.key);
         if (!known) return res.status(404).json({ message: 'Unknown image slot' });
         content = new SiteContent(known);
     }
+    const previous = content.imageUrl;
     content.imageUrl = imageUrl;
     content.updatedAt = Date.now();
     await content.save();
+    if (video && previous && previous !== imageUrl) await deleteVideo(previous);
 
     res.json(content);
+});
+
+
+// Removes a video, so the page shows its photo again. Photos can only be replaced.
+router.delete('/:key', adminAuth, async (req, res) => {
+    if (!VIDEOS.some((item) => item.key === req.params.key)) {
+        return res.status(400).json({ message: 'Only a video can be removed. Upload a new photo to replace an image.' });
+    }
+    const content = await SiteContent.findOneAndDelete({ key: req.params.key });
+    if (!content) return res.status(404).json({ message: 'There is no video to remove.' });
+    await deleteVideo(content.imageUrl);
+    res.json({ message: 'Video removed' });
 });
 
 

@@ -13,7 +13,7 @@ const Settings = require('../models/Settings');
 const Enquiry = require('../models/Enquiry');
 const Subscriber = require('../models/Subscriber');
 const Message = require('../models/Message');
-const { cloudinary, UPLOAD_FOLDER, ALLOWED_FORMATS } = require('../config/cloudinary');
+const { cloudinary, UPLOAD_FOLDER, ALLOWED_FORMATS, VIDEO_FORMATS, VIDEO_EAGER } = require('../config/cloudinary');
 const {
   checkAvailability, scheduleOf, dayNumber, dayToDate, DAY_MS, expiredRequestFilter
 } = require('../utils/availability');
@@ -165,13 +165,18 @@ for (const resource of RESOURCES) {
 
 // ---------------------------------------------------------------------------------------
 // Image uploads go straight from the admin's browser to Cloudinary with this signature.
+// ?kind=video is for the home page banner video: video formats only, and the sizes the website
+// plays are made in the background (see config/cloudinary.js).
 // ---------------------------------------------------------------------------------------
 router.get('/upload-signature', (req, res) => {
   const { CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET } = process.env;
   if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
     return res.status(503).json({ message: 'Image uploads are not set up: add the CLOUDINARY_* settings on the server.' });
   }
-  const params = { timestamp: Math.round(Date.now() / 1000), folder: UPLOAD_FOLDER, allowed_formats: ALLOWED_FORMATS };
+  const timestamp = Math.round(Date.now() / 1000);
+  const params = req.query.kind === 'video'
+    ? { timestamp, folder: UPLOAD_FOLDER, allowed_formats: VIDEO_FORMATS, eager: VIDEO_EAGER, eager_async: true }
+    : { timestamp, folder: UPLOAD_FOLDER, allowed_formats: ALLOWED_FORMATS };
   const signature = cloudinary.utils.api_sign_request(params, CLOUDINARY_API_SECRET);
   res.json({ ...params, signature, apiKey: CLOUDINARY_API_KEY, cloudName: CLOUDINARY_CLOUD_NAME });
 });

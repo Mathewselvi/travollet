@@ -37,3 +37,12 @@ export const handleImageError = (event) => {
 export const hideBrokenImage = (event) => {
   event.currentTarget.style.visibility = 'hidden';
 };
+
+// The home page banner video at one of the two sizes Cloudinary made when it was uploaded
+// (VIDEO_EAGER in server/config/cloudinary.js, which must list the same ones): full HD, or 720p
+// for phones. MP4 without sound.
+export const heroVideo = (url, phone = false) => {
+  if (typeof url !== 'string' || !url.includes('res.cloudinary.com') || !url.includes('/video/upload/')) return url;
+  const size = `ac_none,c_limit,q_auto,vc_auto,w_${phone ? 1280 : 1920}`;
+  return url.replace('/video/upload/', `/video/upload/${size}/`).replace(/\.\w+$/, '.mp4');
+};

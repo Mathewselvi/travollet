@@ -1,12 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Mouse } from 'lucide-react';
+import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play } from 'lucide-react';
 import Marquee from '../components/common/Marquee';
 import BentoGallery from '../components/home/BentoGallery';
 import TripSearchForm from '../components/TripSearchForm';
 import { useContent } from '../context/hooks';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
-import { scrollToElement } from '../utils/scroll';
+import useHeroVideo from '../utils/useHeroVideo';
+import useMovingRow from '../utils/useMovingRow';
 import usePageMeta from '../utils/usePageMeta';
 
 const unsplash = (photo) => `https://images.unsplash.com/photo-${photo}?q=80&w=1200&auto=format&fit=crop`;
@@ -22,19 +23,23 @@ const SERVICES = [
 
 const CREAM = 'bg-[#f7f2ec]';
 
-// "Explore. Experience. Unwind." with a hand-drawn line under it.
-const Tagline = ({ className = '' }) => (
-  <p className={`relative w-max pb-3 text-[19px] font-light italic tracking-wide text-white/95 lg:text-[22px] ${className}`}>
-    Explore. Experience. Unwind.
-    <svg aria-hidden="true" viewBox="0 0 120 10" fill="none" className="absolute bottom-0 right-3 h-2.5 w-28 text-white/85 lg:w-32">
-      <path d="M2 8C30 3.5 72 1.5 118 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  </p>
+// Pause and play for the banner video, once it is playing.
+const VideoToggle = ({ paused, onToggle, className = '' }) => (
+  <button
+    type="button"
+    onClick={onToggle}
+    aria-label={paused ? 'Play the background video' : 'Pause the background video'}
+    className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/60 bg-black/25 text-white transition-colors hover:bg-black/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${className}`}
+  >
+    {paused
+      ? <Play className="ml-0.5 h-3.5 w-3.5 fill-current" strokeWidth={1.5} aria-hidden="true" />
+      : <Pause className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} aria-hidden="true" />}
+  </button>
 );
 
-// On phones and tablets the cards are drawn twice in one row that slides left (see .service-track),
-// so the second set (`copy`) is only there to close the loop: hidden from screen readers and the
-// keyboard, and from laptops, which show the four cards without motion.
+// On phones and tablets the cards are drawn twice in one row that slides left and can be dragged
+// (see useMovingRow), so the second set (`copy`) is only there to close the loop: hidden from screen
+// readers and the keyboard, and from laptops, which show the four cards without motion.
 const ServiceCard = ({ service, image, copy }) => {
   const { title, text, to, Icon, photo, focus } = service;
   return (
@@ -99,24 +104,56 @@ const CATEGORIES = [
   }
 ];
 
+// "Your Journey Style" card. On phones the three are drawn twice in one row that slides left and can
+// be dragged, like the service cards; the second set (`copy`) is hidden from screen readers and the
+// keyboard, and from tablets and laptops, which show the three side by side.
+const StyleCard = ({ category, image, index, copy }) => (
+  <Link
+    to={`/category/${category.id}`}
+    tabIndex={copy ? -1 : undefined}
+    aria-hidden={copy || undefined}
+    data-copy={copy || undefined}
+    className={`flex-none w-[85vw] mr-6 md:mr-0 md:w-auto motion-reduce:snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl bg-gray-900 ${copy ? 'md:hidden' : ''}`}
+    style={index && !copy ? { transitionDelay: `${index * 100}ms` } : undefined}
+  >
+    <div className="absolute inset-0">
+      <img
+        src={optimizedImage(image, 1000)}
+        alt={category.id.charAt(0).toUpperCase() + category.id.slice(1)}
+        loading="lazy"
+        decoding="async"
+        onError={hideBrokenImage}
+        className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+      />
+      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
+    </div>
+    <div className="absolute bottom-0 left-0 p-8 md:p-6 lg:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
+      <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">{category.tag}</span>
+      <h3 className="text-3xl md:text-2xl lg:text-4xl font-bold mb-3 md:mb-4 font-serif">{category.title}</h3>
+      <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
+        {category.text}
+      </p>
+      <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
+        <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">{category.cta}</span>
+        <span>&rarr;</span>
+      </div>
+    </div>
+  </Link>
+);
+
 const HomePage = () => {
   usePageMeta('');
   const { content } = useContent();
+  const hero = useHeroVideo(content.home_hero_video);
 
-  // The sliding row of service cards holds still while it is off screen.
+  // Sliding rows that can also be dragged: the service cards on phones and tablets, the three travel
+  // styles on phones (tablets and laptops show them side by side).
   const serviceRow = useRef(null);
-  useEffect(() => {
-    const row = serviceRow.current;
-    if (!row || typeof IntersectionObserver === 'undefined') return undefined;
-    const io = new IntersectionObserver(([entry]) => row.classList.toggle('is-offscreen', !entry.isIntersecting));
-    io.observe(row);
-    return () => io.disconnect();
-  }, []);
-
-  const scrollToServices = (event) => {
-    event.preventDefault();
-    scrollToElement(document.getElementById('services'));
-  };
+  const serviceTrack = useRef(null);
+  useMovingRow(serviceRow, serviceTrack, { seconds: 34, query: '(max-width: 1023.98px)' });
+  const styleRow = useRef(null);
+  const styleTrack = useRef(null);
+  useMovingRow(styleRow, styleTrack, { seconds: 30, query: '(max-width: 767.98px)' });
 
   return (
     <div className="min-h-screen bg-white overflow-x-hidden">
@@ -125,14 +162,31 @@ const HomePage = () => {
           src={optimizedImage(content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop', 2000)}
           alt=""
           fetchPriority="high"
-          onError={hideBrokenImage}
+          onLoad={hero.photoReady}
+          onError={(event) => {
+            hideBrokenImage(event);
+            hero.photoReady();
+          }}
           className="absolute inset-0 -z-10 h-full w-full object-cover animate-ken-burns"
         />
+        {/* The banner video from Admin → Site Content, over the photo (see useHeroVideo). */}
+        {hero.video && (
+          <video
+            {...hero.video}
+            autoPlay
+            muted
+            loop
+            playsInline
+            disablePictureInPicture
+            aria-hidden="true"
+            className={`absolute inset-0 -z-10 h-full w-full object-cover transition-opacity duration-1000 ${hero.shown ? 'opacity-100' : 'opacity-0'}`}
+          />
+        )}
         {/* Darker at the top (logo and menu), behind the text, and at the bottom. */}
         <div aria-hidden="true" className="absolute inset-0 -z-10 bg-gradient-to-b from-black/50 via-black/15 to-black/55" />
         <div aria-hidden="true" className="absolute inset-0 -z-10 hidden bg-gradient-to-r from-black/45 via-black/10 to-transparent lg:block" />
 
-        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-7 pt-[calc(12rem+env(safe-area-inset-top,0px))] pb-14 md:px-10 lg:px-6 lg:pt-[calc(11.25rem+env(safe-area-inset-top,0px))] lg:pb-0">
+        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-7 pt-[calc(12rem+env(safe-area-inset-top,0px))] pb-24 md:px-10 md:pb-28 lg:px-6 lg:pt-[calc(11.25rem+env(safe-area-inset-top,0px))] lg:pb-16">
           <div className="reveal-on-scroll lg:max-w-[880px]">
             <p className="flex items-center gap-2.5 text-[13px] font-medium uppercase tracking-[0.12em] lg:text-sm">
               <MapPin className="h-[18px] w-[18px] shrink-0 text-[#f8c96c]" strokeWidth={2.4} aria-hidden="true" />
@@ -150,18 +204,6 @@ const HomePage = () => {
             <div className="-mx-3 mt-8 md:mx-0 lg:mt-9">
               <TripSearchForm idPrefix="home" />
             </div>
-            <Tagline className="mx-auto mt-10 lg:hidden" />
-          </div>
-
-          <div className="mt-auto hidden items-end justify-between pt-8 lg:flex">
-            <a href="#services" onClick={scrollToServices} className="group flex flex-col items-start text-sm text-white/90 transition-colors hover:text-white">
-              <span className="flex items-center gap-3">
-                <Mouse className="h-7 w-7" strokeWidth={1.5} aria-hidden="true" />
-                Scroll to explore
-              </span>
-              <span aria-hidden="true" className="ml-[13px] mt-2 h-9 w-px bg-white/60" />
-            </a>
-            <Tagline className="mb-7" />
           </div>
         </div>
 
@@ -169,6 +211,14 @@ const HomePage = () => {
         <svg aria-hidden="true" viewBox="0 0 400 28" preserveAspectRatio="none" className="absolute inset-x-0 -bottom-px h-5 w-full text-[#f7f2ec] md:h-7 lg:hidden">
           <path fill="currentColor" d="M0 17C80 25 170 24 250 14C320 6 362 3 400 5V28H0Z" />
         </svg>
+        {/* The video's pause button, in the bottom corner in line with the search box. */}
+        {hero.shown && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-7 md:bottom-10 lg:bottom-8">
+            <div className="mx-auto flex max-w-7xl justify-end px-4 md:px-10 lg:px-6">
+              <VideoToggle paused={hero.paused} onToggle={hero.togglePaused} className="pointer-events-auto" />
+            </div>
+          </div>
+        )}
       </section>
 
       <section id="services" className={`${CREAM} px-5 pt-12 pb-16 md:px-10 md:pt-14 lg:px-0 lg:pt-10 lg:pb-20`}>
@@ -183,8 +233,8 @@ const HomePage = () => {
               Plan Your Perfect <br className="sm:hidden" />Munnar Trip
             </h2>
           </div>
-          <div ref={serviceRow} className="service-row reveal-on-scroll -mx-5 mt-6 overflow-hidden md:-mx-10 lg:mx-0 lg:mt-7 lg:overflow-visible">
-            <div className="service-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:grid-cols-4 lg:gap-4">
+          <div ref={serviceRow} className="service-row moving-row reveal-on-scroll -mx-5 mt-6 overflow-hidden md:-mx-10 lg:mx-0 lg:mt-7 lg:overflow-visible">
+            <div ref={serviceTrack} className="service-track moving-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:grid-cols-4 lg:gap-4">
               {[...SERVICES, ...SERVICES].map((service, index) => (
                 <ServiceCard
                   key={`${service.key}-${index}`}
@@ -212,38 +262,18 @@ const HomePage = () => {
             </div>
           </div>
 
-          <div className="flex overflow-x-auto snap-x snap-mandatory gap-6 md:grid md:grid-cols-3 md:gap-10 pb-8 md:pb-0 hide-scrollbar">
-            {CATEGORIES.map((category, index) => (
-              <Link
-                key={category.id}
-                to={`/category/${category.id}`}
-                className="flex-none w-[85vw] md:w-auto snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl bg-gray-900"
-                style={index ? { transitionDelay: `${index * 100}ms` } : undefined}
-              >
-                <div className="absolute inset-0">
-                  <img
-                    src={optimizedImage(content[category.image] || category.fallback, 1000)}
-                    alt={category.id.charAt(0).toUpperCase() + category.id.slice(1)}
-                    loading="lazy"
-                    decoding="async"
-                    onError={hideBrokenImage}
-                    className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
-                </div>
-                <div className="absolute bottom-0 left-0 p-8 md:p-6 lg:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
-                  <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">{category.tag}</span>
-                  <h3 className="text-3xl md:text-2xl lg:text-4xl font-bold mb-3 md:mb-4 font-serif">{category.title}</h3>
-                  <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
-                    {category.text}
-                  </p>
-                  <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
-                    <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">{category.cta}</span>
-                    <span>&rarr;</span>
-                  </div>
-                </div>
-              </Link>
-            ))}
+          <div ref={styleRow} className="style-row moving-row -mx-6 overflow-hidden pb-8 hide-scrollbar motion-reduce:snap-x motion-reduce:snap-mandatory md:mx-0 md:overflow-x-auto md:pb-0">
+            <div ref={styleTrack} className="style-track moving-track ml-6 flex w-max md:ml-0 md:grid md:w-auto md:grid-cols-3 md:gap-10">
+              {[...CATEGORIES, ...CATEGORIES].map((category, index) => (
+                <StyleCard
+                  key={`${category.id}-${index}`}
+                  category={category}
+                  image={content[category.image] || category.fallback}
+                  index={index}
+                  copy={index >= CATEGORIES.length}
+                />
+              ))}
+            </div>
           </div>
 
           <div className="mt-12 text-center md:hidden reveal-on-scroll">

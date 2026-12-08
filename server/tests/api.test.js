@@ -36,7 +36,7 @@ require('google-auth-library').OAuth2Client.prototype.verifyIdToken = async ({ i
 };
 // Cloudinary deletes are recorded too, so the tests never call the real service.
 const destroyed = [];
-require('cloudinary').v2.uploader.destroy = async (publicId) => { destroyed.push(publicId); return { result: 'ok' }; };
+require('cloudinary').v2.uploader.destroy = async (publicId, options = {}) => { destroyed.push(options.resource_type === 'video' ? `video:${publicId}` : publicId); return { result: 'ok' }; };
 
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const jwt = require('jsonwebtoken');
@@ -512,6 +512,45 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal((await call('PUT', '/content/home_hero_bg', { imageUrl: 'not a url' }, adminToken)).status, 400);
     assert.equal((await call('PUT', '/content/home_hero_bg', { imageUrl: 'https://res.cloudinary.com/democloud/image/upload/h.jpg' }, adminToken)).status, 200);
     assert.equal((await call('POST', '/content/initialize')).status, 401);
+  });
+  await test('home page video: Cloudinary videos only, replaced and removed (and deleted from Cloudinary)', async () => {
+    const sig = await call('GET', '/admin/upload-signature?kind=video', undefined, adminToken);
+    assert.equal(sig.data.allowed_formats, 'mp4,mov,webm,m4v');
+    assert.equal(sig.data.eager, 'ac_none,c_limit,q_auto,vc_auto,w_1920/mp4|ac_none,c_limit,q_auto,vc_auto,w_1280/mp4', 'the sizes the website plays');
+    assert.equal(sig.data.eager_async, true, 'made in the background: the free plan cannot convert big videos on request');
+    const { signature, apiKey, cloudName, ...signed } = sig.data;
+    assert.equal(signature, require('cloudinary').v2.utils.api_sign_request(signed, 'abc'), 'every setting the browser sends is signed');
+    assert.ok(apiKey && cloudName);
+    assert.equal((await call('GET', '/admin/upload-signature?kind=video', undefined, ashaToken)).status, 403);
+
+    const clip = (id) => `https://res.cloudinary.com/democloud/video/upload/v17/travollet_uploads/${id}.mp4`;
+    const put = (imageUrl, token = adminToken) => call('PUT', '/content/home_hero_video', { imageUrl }, token);
+    const stored = async () => (await call('GET', '/content')).data.find((c) => c.key === 'home_hero_video');
+    assert.equal((await put('https://res.cloudinary.com/democloud/image/upload/h.jpg')).status, 400, 'a photo is not a video');
+    assert.equal((await put('https://example.com/clip.mp4')).status, 400, 'videos only play from Cloudinary');
+    assert.equal((await put(clip('first'), ashaToken)).status, 403);
+    destroyed.length = 0;
+    const first = await put(clip('first'));
+    assert.equal(first.status, 200); assert.equal(first.data.section, 'Home Page');
+    assert.equal((await stored()).imageUrl, clip('first'));
+    assert.equal((await put(clip('second'))).status, 200);
+    assert.deepEqual(destroyed, ['video:travollet_uploads/first'], 'the replaced video is deleted from Cloudinary');
+    assert.equal((await put(clip('second'))).status, 200);
+    assert.equal(destroyed.length, 1, 'saving the same video again deletes nothing');
+
+    assert.equal((await call('DELETE', '/content/home_hero_bg', undefined, adminToken)).status, 400, 'photos are replaced, not removed');
+    assert.equal((await call('DELETE', '/content/home_hero_video', undefined, ashaToken)).status, 403);
+    const removed = await call('DELETE', '/content/home_hero_video', undefined, adminToken);
+    assert.equal(removed.status, 200); assert.ok(removed.data.message);
+    assert.deepEqual(destroyed, ['video:travollet_uploads/first', 'video:travollet_uploads/second']);
+    assert.equal(await stored(), undefined, 'the home page shows its photo again');
+    assert.equal((await call('DELETE', '/content/home_hero_video', undefined, adminToken)).status, 404);
+
+    await put('https://res.cloudinary.com/othercloud/video/upload/v1/travollet_uploads/theirs.mp4');
+    await call('DELETE', '/content/home_hero_video', undefined, adminToken);
+    assert.equal(destroyed.length, 2, 'never deletes a video from another Cloudinary account');
+    assert.equal((await call('POST', '/content/initialize', {}, adminToken)).status, 200);
+    assert.equal(await stored(), undefined, '"Add Missing Image Slots" does not add a video');
   });
 
   console.log('\nSingle items, guests, profit and source');

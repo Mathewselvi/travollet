@@ -101,6 +101,104 @@ const expectText = async (page, text, timeout = 8000) => {
   await page.getByText(text).first().waitFor({ state: 'visible', timeout });
 };
 
+// The home page's moving rows of cards (see useMovingRow.js): where the cards are now, how wide one
+// lap is, and how far they moved between two readings, allowing for the loop wrapping round.
+const rowOffset = (page, track) => page.locator(track).evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).m41);
+const rowLap = (page, track) => page.locator(track).evaluate((el) => el.offsetWidth / 2);
+const rowMoved = (before, after, lap) => {
+  let moved = after - before;
+  while (moved > lap / 2) moved -= lap;
+  while (moved < -lap / 2) moved += lap;
+  return moved;
+};
+// Puts an element 120px below the top of the screen and gives its row time to notice.
+const bringIntoView = async (page, selector) => {
+  await page.evaluate((s) => window.scrollTo(0, window.scrollY + document.querySelector(s).getBoundingClientRect().top - 120), selector);
+  await page.waitForTimeout(500);
+};
+// A finger drawn across a phone screen, through Chromium's own touch input, so touch-action, pointer
+// events, page scrolling and taps behave as they do on a real phone.
+const touch = async (page) => {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  return {
+    swipe: async (from, to, steps = 10) => {
+      await send('touchStart', [from]);
+      for (let i = 1; i <= steps; i += 1) {
+        await send('touchMove', [{ x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps }]);
+        await page.waitForTimeout(16);
+      }
+      await send('touchEnd', []);
+    },
+    tap: async (point) => {
+      await send('touchStart', [point]);
+      await send('touchEnd', []);
+    },
+    detach: () => cdp.detach()
+  };
+};
+
+// A short WebM made by the browser itself (so there is no video file in the repository). It stands
+// in for the home page video Cloudinary would serve; Chromium plays it from the .mp4 address too.
+const makeTestVideo = async (browser) => {
+  const page = await browser.newPage();
+  const base64 = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 180;
+    const paint = canvas.getContext('2d');
+    const recorder = new MediaRecorder(canvas.captureStream(25), { mimeType: 'video/webm;codecs=vp8' });
+    const chunks = [];
+    recorder.ondataavailable = (event) => chunks.push(event.data);
+    const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+    recorder.start();
+    const start = performance.now();
+    await new Promise((resolve) => {
+      const draw = () => {
+        const seconds = (performance.now() - start) / 1000;
+        paint.fillStyle = `hsl(${(seconds * 120) % 360} 45% 30%)`;
+        paint.fillRect(0, 0, 320, 180);
+        if (seconds < 1.5) requestAnimationFrame(draw);
+        else resolve();
+      };
+      draw();
+    });
+    recorder.stop();
+    await stopped;
+    const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+    let text = '';
+    bytes.forEach((b) => { text += String.fromCharCode(b); });
+    return btoa(text);
+  });
+  await page.close();
+  return Buffer.from(base64, 'base64');
+};
+const HERO_CLIP = 'https://res.cloudinary.com/democloud/video/upload/v1700000000/travollet_uploads/e2e-hero.mp4';
+// The two sizes the server asks Cloudinary to make (VIDEO_EAGER) and the website plays.
+const clipAt = (width) => HERO_CLIP.replace('/upload/', `/upload/ac_none,c_limit,q_auto,vc_auto,w_${width}/`);
+// Plays the test video for any Cloudinary video address, or answers "still preparing" (423) while
+// `served.preparing` is set, and keeps a list of the addresses asked for.
+const serveVideos = async (context, video, served = {}) => {
+  served.asked = [];
+  await context.route('https://res.cloudinary.com/democloud/video/upload/**', (route) => {
+    served.asked.push(route.request().url());
+    return served.preparing ? route.fulfill({ status: 423, body: '' }) : route.fulfill({ body: video, contentType: 'video/webm' });
+  });
+  return served;
+};
+// The banner video on the home page, or null.
+const heroVideoState = (page) => page.evaluate(() => {
+  const video = document.querySelector('section video');
+  return video && {
+    src: video.getAttribute('src'), playing: !video.paused && video.currentTime > 0, muted: video.muted, loop: video.loop,
+    inline: video.hasAttribute('playsinline'), hidden: video.getAttribute('aria-hidden'), opacity: getComputedStyle(video).opacity
+  };
+});
+const waitForHeroVideo = (page) => page.waitForFunction(() => {
+  const video = document.querySelector('section video');
+  return video && !video.paused && video.currentTime > 0 && getComputedStyle(video).opacity === '1';
+}, null, { timeout: 10000 });
+
 (async () => {
   const api = async (url) => (await fetch(`${API}/api${url}`)).json();
   const packages = await api('/tour-packages');
@@ -643,6 +741,100 @@ const expectText = async (page, text, timeout = 8000) => {
     await apage.goto(BASE + '/contact');
     await expectText(apage, 'Near Old Munnar bus stand, Kerala');
   });
+
+  const testVideo = await makeTestVideo(browser);
+  const adminVideos = await serveVideos(adminCtx, testVideo, { preparing: true });
+  await step(apage, 'Site Content: the admin uploads a home page video straight to Cloudinary, which makes the two sizes the website plays; the preview waits until they are ready', async () => {
+    const uploads = [];
+    await adminCtx.route('https://api.cloudinary.com/v1_1/democloud/video/upload', (route) => {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': '*' };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      uploads.push(route.request().postDataBuffer().toString('latin1'));
+      return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ secure_url: HERO_CLIP, public_id: 'travollet_uploads/e2e-hero' }) });
+    });
+    await apage.goto(BASE + '/admin/content');
+    await expectText(apage, 'No video: the banner photo is shown');
+    await apage.getByLabel('Upload Video: Home page video').setInputFiles({ name: 'munnar-edit.mp4', mimeType: 'video/mp4', buffer: testVideo });
+    await expectText(apage, 'Home page video uploaded');
+    const field = (name) => ((uploads[0] || '').match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`)) || [])[1];
+    if (field('eager') !== 'ac_none,c_limit,q_auto,vc_auto,w_1920/mp4|ac_none,c_limit,q_auto,vc_auto,w_1280/mp4' || field('eager_async') !== 'true') {
+      throw new Error(`the upload did not ask for the sizes: ${field('eager')} / ${field('eager_async')}`);
+    }
+    if (field('allowed_formats') !== 'mp4,mov,webm,m4v' || field('folder') !== 'travollet_uploads' || field('api_key') !== '123' || !field('signature') || !field('timestamp')) {
+      throw new Error('the upload was not signed for a video');
+    }
+    if (/name="(cloudName|apiKey)"/.test(uploads[0])) throw new Error('the upload sent settings Cloudinary does not take');
+    await expectText(apage, 'Preparing the video. This preview starts by itself.');
+    adminVideos.preparing = false;
+    await apage.waitForFunction(() => {
+      const preview = document.querySelector('video[aria-label="Home page video preview"]');
+      return preview && !preview.paused && preview.currentTime > 0;
+    }, null, { timeout: 25000 });
+    const previewSrc = await apage.getByLabel('Home page video preview').getAttribute('src');
+    if (previewSrc !== clipAt(1280)) throw new Error(`the preview plays ${previewSrc}`);
+    await apage.getByRole('button', { name: 'Remove Video' }).waitFor();
+    await apage.screenshot({ path: path.join(SHOTS, 'admin-site-content-video.png') });
+  });
+  await step(apage, 'home page: the video fades in over the banner photo, muted on a loop; pause stops it, and it rests while scrolled away', async () => {
+    await apage.goto(BASE + '/');
+    await waitForHeroVideo(apage);
+    const state = await heroVideoState(apage);
+    if (state.src !== clipAt(1920)) throw new Error(`a laptop plays ${state.src}`);
+    if (!state.muted || !state.loop || !state.inline || state.hidden !== 'true') throw new Error(`video settings: ${JSON.stringify(state)}`);
+    await apage.screenshot({ path: path.join(SHOTS, 'home-video.png') });
+    await apage.getByRole('button', { name: 'Pause the background video' }).click();
+    await apage.waitForFunction(() => document.querySelector('section video').paused);
+    await apage.waitForTimeout(400);
+    if (!(await apage.evaluate(() => document.querySelector('section video').paused))) throw new Error('the video started again by itself');
+    await apage.getByRole('button', { name: 'Play the background video' }).click();
+    await apage.waitForFunction(() => !document.querySelector('section video').paused);
+    await apage.evaluate(() => window.scrollTo(0, document.getElementById('services').offsetTop + 1500));
+    await apage.waitForFunction(() => document.querySelector('section video').paused);
+    await apage.evaluate(() => window.scrollTo(0, 0));
+    await apage.waitForFunction(() => !document.querySelector('section video').paused);
+  });
+  await step(apage, 'home page video: 720p on phones with the pause button in the corner; just the photo with reduced motion, data saver, or while Cloudinary is still preparing it', async () => {
+    const visits = [
+      { name: 'phone', options: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } },
+      { name: 'reduced motion', options: { reducedMotion: 'reduce' } },
+      { name: 'data saver', init: () => Object.defineProperty(navigator, 'connection', { value: { saveData: true, effectiveType: '4g' } }) },
+      { name: 'still preparing', preparing: true }
+    ];
+    for (const visit of visits) {
+      const context = await newContext(browser, visit.options);
+      if (visit.init) await context.addInitScript(visit.init);
+      const served = await serveVideos(context, testVideo, { preparing: visit.preparing });
+      const vp = await context.newPage();
+      watch(vp, `video, ${visit.name}`);
+      await vp.goto(BASE + '/');
+      if (visit.name === 'phone') {
+        await waitForHeroVideo(vp);
+        const state = await heroVideoState(vp);
+        if (state.src !== clipAt(1280)) throw new Error(`a phone plays ${state.src}`);
+        const button = await vp.getByRole('button', { name: 'Pause the background video' }).boundingBox();
+        if (!button || button.x + button.width > 375 - 12 || button.x < 375 - 80) throw new Error(`pause button at ${JSON.stringify(button)}`);
+        await vp.screenshot({ path: path.join(SHOTS, 'phone-home-video.png') });
+      } else {
+        await vp.getByRole('heading', { name: /Discover Munnar/ }).waitFor();
+        await vp.waitForTimeout(1500);
+        if (await vp.locator('section video').count()) throw new Error(`${visit.name}: the video is still on the page`);
+        if (await vp.getByRole('button', { name: /background video/ }).count()) throw new Error(`${visit.name}: a pause button with no video`);
+        if (visit.preparing ? !served.asked.length : served.asked.length) throw new Error(`${visit.name}: asked for the video ${served.asked.length} times`);
+      }
+      await context.close();
+    }
+  });
+  await step(apage, 'Site Content: removing the video brings back the banner photo', async () => {
+    await apage.goto(BASE + '/admin/content');
+    await apage.getByRole('button', { name: 'Remove Video' }).click();
+    await apage.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expectText(apage, 'Home page video removed');
+    await expectText(apage, 'No video: the banner photo is shown');
+    await apage.goto(BASE + '/');
+    await apage.getByRole('heading', { name: /Discover Munnar/ }).waitFor();
+    await apage.waitForTimeout(1000);
+    if (await apage.locator('section video').count()) throw new Error('the video is still on the home page');
+  });
   await adminCtx.close();
 
   // ---------------------------------------------------------------- Google sign-in, the admin address and My Account
@@ -745,31 +937,135 @@ const expectText = async (page, text, timeout = 8000) => {
     const filters = await ppage.evaluate(() => [...document.querySelectorAll('.reveal-on-scroll')].map((el) => getComputedStyle(el).filter).filter((f) => f !== 'none'));
     if (filters.length) throw new Error(`fading sections use a filter on phones: ${filters.join(', ')}`);
   });
-  await step(ppage, 'phone: the service cards slide left in one row, and the copies that close the loop stay hidden', async () => {
+  await step(ppage, 'phone: the service cards and the travel styles each slide left in one row, and the copies that close the loop stay hidden', async () => {
     await ppage.goto(BASE + '/');
-    const info = await ppage.locator('.service-track').evaluate((el) => {
-      const cards = [...el.children];
-      return {
-        animation: getComputedStyle(el).animationName,
-        rows: new Set(cards.map((c) => Math.round(c.getBoundingClientRect().top))).size,
-        count: cards.length,
-        hiddenCopies: cards.filter((c) => c.getAttribute('aria-hidden') === 'true' && c.tabIndex === -1).length
-      };
-    });
-    if (info.animation !== 'service-slide') throw new Error(`the cards do not slide (animation: ${info.animation})`);
-    if (info.rows !== 1) throw new Error(`the cards are on ${info.rows} rows`);
-    if (info.count !== 8 || info.hiddenCopies !== 4) throw new Error(`${info.hiddenCopies} of ${info.count} cards are hidden copies`);
+    await ppage.waitForLoadState('networkidle');
+    for (const [row, track, count] of [['.service-row', '.service-track', 4], ['.style-row', '.style-track', 3]]) {
+      await bringIntoView(ppage, row);
+      const info = await ppage.locator(track).evaluate((el) => {
+        const cards = [...el.children];
+        return {
+          sliding: el.getAnimations().some((animation) => animation.playState === 'running'),
+          rows: new Set(cards.map((c) => Math.round(c.getBoundingClientRect().top))).size,
+          count: cards.length,
+          hiddenCopies: cards.filter((c) => c.getAttribute('aria-hidden') === 'true' && c.tabIndex === -1).length
+        };
+      });
+      const lap = await rowLap(ppage, track);
+      const before = await rowOffset(ppage, track);
+      await ppage.waitForTimeout(600);
+      const moved = rowMoved(before, await rowOffset(ppage, track), lap);
+      if (!info.sliding || moved > -5) throw new Error(`${row}: the cards do not slide left (moved ${moved.toFixed(1)}px)`);
+      if (info.rows !== 1) throw new Error(`${row}: the cards are on ${info.rows} rows`);
+      if (info.count !== count * 2 || info.hiddenCopies !== count) throw new Error(`${row}: ${info.hiddenCopies} of ${info.count} cards are hidden copies`);
+    }
   });
-  await step(ppage, 'phone: with reduced motion the service cards stand still and can be swiped', async () => {
-    await ppage.emulateMedia({ reducedMotion: 'reduce' });
+  await step(ppage, 'phone: a finger drags the service cards both ways, they glide on, hold still, then slide again, and a drag opens nothing', async () => {
     await ppage.goto(BASE + '/');
-    const state = await ppage.locator('.service-row').evaluate((row) => ({
-      animation: getComputedStyle(row.firstElementChild).animationName,
-      overflow: getComputedStyle(row).overflowX,
-      copies: [...row.querySelectorAll('[data-copy]')].filter((c) => c.checkVisibility()).length
-    }));
-    await ppage.emulateMedia({ reducedMotion: 'no-preference' });
-    if (state.animation !== 'none' || state.overflow !== 'auto' || state.copies) throw new Error(JSON.stringify(state));
+    await ppage.waitForLoadState('networkidle');
+    await bringIntoView(ppage, '.service-row');
+    const finger = await touch(ppage);
+    const lap = await rowLap(ppage, '.service-track');
+    const box = await ppage.locator('.service-row').boundingBox();
+    const y = box.y + box.height / 2;
+    let before = await rowOffset(ppage, '.service-track');
+    await finger.swipe({ x: 300, y }, { x: 80, y });
+    let after = await rowOffset(ppage, '.service-track');
+    if (rowMoved(before, after, lap) > -180) throw new Error(`a 220px drag to the left moved the cards ${rowMoved(before, after, lap).toFixed(0)}px`);
+    if (new URL(ppage.url()).pathname !== '/') throw new Error(`the drag opened ${ppage.url()}`);
+    await ppage.waitForTimeout(1200);
+    if (rowMoved(after, await rowOffset(ppage, '.service-track'), lap) > -5) throw new Error('the cards did not glide on after the flick');
+    before = await rowOffset(ppage, '.service-track');
+    await finger.swipe({ x: 80, y }, { x: 300, y });
+    after = await rowOffset(ppage, '.service-track');
+    await finger.detach();
+    if (rowMoved(before, after, lap) < 180) throw new Error(`a 220px drag to the right moved the cards ${rowMoved(before, after, lap).toFixed(0)}px`);
+    await ppage.waitForTimeout(1500);
+    const held = await rowOffset(ppage, '.service-track');
+    await ppage.waitForTimeout(400);
+    if (Math.abs(rowMoved(held, await rowOffset(ppage, '.service-track'), lap)) > 0.5) throw new Error('the cards did not hold still after the drag');
+    await ppage.waitForTimeout(2600);
+    const resumed = await rowOffset(ppage, '.service-track');
+    await ppage.waitForTimeout(500);
+    if (rowMoved(resumed, await rowOffset(ppage, '.service-track'), lap) > -5) throw new Error('the cards did not slide again after the pause');
+  });
+  await step(ppage, 'phone: swiping up over the cards scrolls the page, and a tap still opens the card under the finger', async () => {
+    await ppage.goto(BASE + '/');
+    await ppage.waitForLoadState('networkidle');
+    await bringIntoView(ppage, '.service-row');
+    const finger = await touch(ppage);
+    const box = await ppage.locator('.service-row').boundingBox();
+    const top = await ppage.evaluate(() => window.scrollY);
+    await finger.swipe({ x: 190, y: box.y + box.height / 2 + 60 }, { x: 196, y: box.y + box.height / 2 - 190 });
+    await ppage.waitForTimeout(600);
+    const scrolled = (await ppage.evaluate(() => window.scrollY)) - top;
+    if (scrolled < 120) throw new Error(`swiping up over the cards scrolled the page ${scrolled}px`);
+    await bringIntoView(ppage, '.service-row');
+    // The middle of the card that shows most, well away from the gaps between cards.
+    const target = await ppage.evaluate(() => [...document.querySelectorAll('.service-track > a')]
+      .map((card) => {
+        const r = card.getBoundingClientRect();
+        const left = Math.max(r.left, 0);
+        const right = Math.min(r.right, window.innerWidth);
+        return { href: card.getAttribute('href'), x: (left + right) / 2, y: r.top + r.height / 2, shown: right - left };
+      })
+      .sort((a, b) => b.shown - a.shown)[0]);
+    await finger.tap({ x: target.x, y: target.y });
+    await ppage.waitForURL((url) => new URL(url).pathname === target.href, { timeout: 5000 });
+    await finger.detach();
+  });
+  await step(ppage, 'phone: the travel-style cards follow a finger too, and keyboard focus brings each card fully into view', async () => {
+    await ppage.goto(BASE + '/');
+    await ppage.waitForLoadState('networkidle');
+    await bringIntoView(ppage, '.style-row');
+    const finger = await touch(ppage);
+    const lap = await rowLap(ppage, '.style-track');
+    const box = await ppage.locator('.style-row').boundingBox();
+    const before = await rowOffset(ppage, '.style-track');
+    await finger.swipe({ x: 320, y: box.y + box.height / 2 }, { x: 60, y: box.y + box.height / 2 });
+    const moved = rowMoved(before, await rowOffset(ppage, '.style-track'), lap);
+    await finger.detach();
+    if (moved > -220 || new URL(ppage.url()).pathname !== '/') throw new Error(`a 260px drag moved the travel styles ${moved.toFixed(0)}px (now at ${ppage.url()})`);
+    await ppage.goto(BASE + '/');
+    await ppage.waitForLoadState('networkidle');
+    const reached = [];
+    for (let i = 0; i < 80 && reached.length < 7; i += 1) {
+      await ppage.keyboard.press('Tab');
+      if (!(await ppage.evaluate(() => Boolean(document.activeElement?.closest('.moving-row'))))) continue;
+      await ppage.waitForTimeout(150);
+      reached.push(await ppage.evaluate(() => {
+        const card = document.activeElement;
+        const r = card.getBoundingClientRect();
+        return { href: card.getAttribute('href'), copy: card.hasAttribute('data-copy'), inView: r.left >= -1 && r.right <= window.innerWidth + 1 };
+      }));
+    }
+    const expected = ['/stays', '/experiences', '/packages', '/vehicles', '/category/basic', '/category/premium', '/category/luxury'];
+    if (reached.map((card) => card.href).join() !== expected.join()) throw new Error(`the keyboard reached ${reached.map((card) => card.href).join(', ')}`);
+    const hidden = reached.filter((card) => card.copy || !card.inView);
+    if (hidden.length) throw new Error(`focused cards that are copies or off screen: ${JSON.stringify(hidden)}`);
+  });
+  await step(ppage, 'phone: with reduced motion both rows of cards stand still and scroll sideways under a finger', async () => {
+    await ppage.emulateMedia({ reducedMotion: 'reduce' });
+    try {
+      await ppage.goto(BASE + '/');
+      await ppage.waitForLoadState('networkidle');
+      const states = await ppage.evaluate(() => [...document.querySelectorAll('.moving-row')].map((row) => ({
+        animations: row.firstElementChild.getAnimations().length,
+        overflow: getComputedStyle(row).overflowX,
+        copies: [...row.querySelectorAll('[data-copy]')].filter((c) => c.checkVisibility()).length
+      })));
+      if (states.length !== 2 || states.some((s) => s.animations || s.overflow !== 'auto' || s.copies)) throw new Error(JSON.stringify(states));
+      await bringIntoView(ppage, '.style-row');
+      const box = await ppage.locator('.style-row').boundingBox();
+      const finger = await touch(ppage);
+      await finger.swipe({ x: 320, y: box.y + box.height / 2 }, { x: 80, y: box.y + box.height / 2 });
+      await finger.detach();
+      await ppage.waitForTimeout(800);
+      const scrolled = await ppage.locator('.style-row').evaluate((row) => row.scrollLeft);
+      if (scrolled < 100) throw new Error(`a finger scrolled the travel styles ${scrolled}px`);
+    } finally {
+      await ppage.emulateMedia({ reducedMotion: 'no-preference' });
+    }
   });
   await step(ppage, 'phone: footer links and the search fields are big enough to tap', async () => {
     await ppage.goto(BASE + '/');
@@ -807,14 +1103,42 @@ const expectText = async (page, text, timeout = 8000) => {
   const laptop = await newContext(browser, { viewport: { width: 1440, height: 900 } });
   const lpage = await laptop.newPage();
   watch(lpage, 'laptop');
-  await step(lpage, 'laptop: the four service cards stand side by side without motion', async () => {
+  await step(lpage, 'laptop: the four service cards and the three travel styles stand side by side without motion', async () => {
     await lpage.goto(BASE + '/');
-    const state = await lpage.locator('.service-track').evaluate((el) => {
-      const shown = [...el.children].filter((c) => c.checkVisibility());
-      return { animation: getComputedStyle(el).animationName, shown: shown.length, rows: new Set(shown.map((c) => Math.round(c.getBoundingClientRect().top))).size };
-    });
-    if (state.animation !== 'none' || state.shown !== 4 || state.rows !== 1) throw new Error(JSON.stringify(state));
+    await lpage.waitForLoadState('networkidle');
+    const states = await lpage.evaluate(() => ['.service-track', '.style-track'].map((selector) => {
+      const track = document.querySelector(selector);
+      const shown = [...track.children].filter((c) => c.checkVisibility());
+      return { selector, animations: track.getAnimations().length, shown: shown.length, rows: new Set(shown.map((c) => Math.round(c.getBoundingClientRect().top))).size };
+    }));
+    const [services, styles] = states;
+    if (services.animations || services.shown !== 4 || services.rows !== 1 || styles.animations || styles.shown !== 3 || styles.rows !== 1) throw new Error(JSON.stringify(states));
   });
+  const tablet = await newContext(browser, { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true });
+  const tabPage = await tablet.newPage();
+  watch(tabPage, 'tablet');
+  await step(tabPage, 'tablet: the service cards slide and follow a finger, the three travel styles stand side by side', async () => {
+    await tabPage.goto(BASE + '/');
+    await tabPage.waitForLoadState('networkidle');
+    await bringIntoView(tabPage, '.service-row');
+    const lap = await rowLap(tabPage, '.service-track');
+    const start = await rowOffset(tabPage, '.service-track');
+    await tabPage.waitForTimeout(600);
+    const slid = await rowOffset(tabPage, '.service-track');
+    if (rowMoved(start, slid, lap) > -5) throw new Error('the service cards do not slide on a tablet');
+    const box = await tabPage.locator('.service-row').boundingBox();
+    const finger = await touch(tabPage);
+    await finger.swipe({ x: 600, y: box.y + box.height / 2 }, { x: 300, y: box.y + box.height / 2 });
+    await finger.detach();
+    const dragged = rowMoved(slid, await rowOffset(tabPage, '.service-track'), lap);
+    if (dragged > -250) throw new Error(`a 300px drag moved the service cards ${dragged.toFixed(0)}px`);
+    const styles = await tabPage.locator('.style-track').evaluate((track) => {
+      const shown = [...track.children].filter((card) => card.checkVisibility());
+      return { animations: track.getAnimations().length, shown: shown.length, rows: new Set(shown.map((card) => Math.round(card.getBoundingClientRect().top))).size };
+    });
+    if (styles.animations || styles.shown !== 3 || styles.rows !== 1) throw new Error(`travel styles on a tablet: ${JSON.stringify(styles)}`);
+  });
+  await tablet.close();
   await step(lpage, 'laptop: the menu bar fits with a long name and a trip in progress, and becomes the menu button when it would not', async () => {
     const signup = await (await fetch(`${API}/api/auth/register`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

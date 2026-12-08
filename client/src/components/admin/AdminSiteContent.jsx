@@ -1,10 +1,11 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useContent } from '../../context/hooks';
 import PageLoader from '../ui/PageLoader';
 import { contentAPI } from '../../utils/api';
-import { uploadImages } from '../../utils/upload';
+import { uploadImages, uploadVideo } from '../../utils/upload';
+import { confirmDialog } from '../../utils/confirm';
 import { toast } from '../../utils/toast';
-import { handleImageError, optimizedImage } from '../../utils/images';
+import { handleImageError, heroVideo, optimizedImage } from '../../utils/images';
 import useAsync from '../../utils/useAsync';
 
 const loadContent = () => contentAPI.getAllContent().then((r) => r.data);
@@ -63,6 +64,106 @@ const Slot = ({ item, onSaved }) => {
   );
 };
 
+// The home page banner video: optional, so it can be removed again (the photo then shows).
+const VIDEO_KEY = 'home_hero_video';
+const RETRY_EVERY = 15000;
+const MAX_TRIES = 40; // about ten minutes
+
+const VideoSlot = ({ item, onSaved }) => {
+  const inputId = useId();
+  const [progress, setProgress] = useState(null);
+  const [removing, setRemoving] = useState(false);
+  // Cloudinary prepares a new video for a minute or two: the preview tries again until it plays.
+  const [tries, setTries] = useState({ url: '', count: 0, waiting: false });
+  const url = item?.imageUrl || '';
+  const attempt = tries.url === url ? tries : { url, count: 0, waiting: false };
+  const busy = progress !== null || removing;
+
+  useEffect(() => {
+    if (!attempt.waiting || attempt.count >= MAX_TRIES) return undefined;
+    const timer = setTimeout(() => setTries({ url, count: attempt.count + 1, waiting: false }), RETRY_EVERY);
+    return () => clearTimeout(timer);
+  }, [url, attempt.waiting, attempt.count]);
+
+  const change = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setProgress(0);
+    try {
+      const { videoUrl } = await uploadVideo(file, setProgress);
+      await contentAPI.updateContent(VIDEO_KEY, videoUrl);
+      toast.success('Home page video uploaded. It starts playing on the website once it is ready, usually within a few minutes.');
+      onSaved();
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const remove = async () => {
+    if (!(await confirmDialog({ title: 'Remove the home page video?', message: 'The home page shows the main banner photo again, and the video is deleted from your image storage.', confirmText: 'Remove', danger: true }))) return;
+    setRemoving(true);
+    try {
+      await contentAPI.removeContent(VIDEO_KEY);
+      toast.success('Home page video removed');
+      onSaved();
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  const label = progress !== null ? `Uploading ${Math.round(progress * 100)}%` : url ? 'Change Video' : 'Upload Video';
+  return (
+    <div className="bg-gray-50 p-4 rounded-xl border border-gray-100">
+      <div className="relative aspect-video bg-gray-200 rounded-lg overflow-hidden mb-4 group">
+        {url && !attempt.waiting ? (
+          <video
+            key={`${url}#${attempt.count}`}
+            src={heroVideo(url, true)}
+            autoPlay
+            muted
+            loop
+            playsInline
+            disablePictureInPicture
+            aria-label="Home page video preview"
+            onError={() => setTries({ url, count: attempt.count, waiting: true })}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <div className="w-full h-full grid place-items-center px-6 text-center text-xs font-bold uppercase tracking-wider text-gray-400">
+            {!url ? 'No video: the banner photo is shown' : attempt.count < MAX_TRIES ? 'Preparing the video. This preview starts by itself.' : 'Still not ready. Refresh this page later or upload the video again.'}
+          </div>
+        )}
+        <div className={`absolute inset-0 bg-black/50 flex items-center justify-center transition-opacity ${busy ? 'opacity-100' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100'}`}>
+          <input id={inputId} type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v" className="peer sr-only" onChange={change} disabled={busy} />
+          <label htmlFor={inputId} className="cursor-pointer bg-white text-black px-4 py-2 rounded-lg font-medium hover:bg-gold transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-gold">
+            {label}<span className="sr-only">: Home page video</span>
+          </label>
+        </div>
+        {progress !== null && (
+          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/30" role="progressbar" aria-label="Video upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+            <div className="h-full bg-gold transition-[width]" style={{ width: `${progress * 100}%` }} />
+          </div>
+        )}
+      </div>
+      <h3 className="font-bold text-black">Home: main banner video</h3>
+      <p className="text-xs text-gray-500 mt-1">
+        Plays over the main banner photo, muted and on a loop. MP4, MOV or WEBM up to 100 MB; a short clip
+        (10 to 30 seconds) loads fastest. Visitors who prefer less motion or save mobile data see the photo.
+      </p>
+      {url && (
+        <button type="button" onClick={remove} disabled={busy} className="mt-3 text-xs font-bold uppercase tracking-wider text-red-600 hover:text-red-800 disabled:opacity-50">
+          {removing ? 'Removing...' : 'Remove Video'}
+        </button>
+      )}
+    </div>
+  );
+};
+
 const AdminSiteContent = () => {
   const { refreshContent } = useContent();
   const { data: items, loading, error, reload } = useAsync('content', loadContent);
@@ -89,12 +190,15 @@ const AdminSiteContent = () => {
   if (loading && !items) return <PageLoader fullScreen={false} />;
   if (error) return <p className="text-gray-600">Could not load the site images. Please refresh the page.</p>;
 
-  const sections = [...items]
+  const video = items.find((item) => item.key === VIDEO_KEY);
+  const images = items.filter((item) => item.key !== VIDEO_KEY);
+  // The video is the first card of the home page section, even before any image slot exists.
+  const sections = [...images]
     .sort((a, b) => rank(a.key) - rank(b.key))
     .reduce((acc, item) => {
       (acc[item.section] = acc[item.section] || []).push(item);
       return acc;
-    }, {});
+    }, { 'Home Page': [] });
 
   return (
     <div className="max-w-7xl mx-auto">
@@ -102,7 +206,7 @@ const AdminSiteContent = () => {
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 mb-8">
           <div>
             <h1 className="text-2xl font-bold font-serif mb-6 text-black">Site Content Management</h1>
-            <p className="text-gray-500">Update static images across the website. Hover over a photo and choose Change Image.</p>
+            <p className="text-gray-500">Update static images across the website. Hover over a photo and choose Change Image. The home page banner can also play a video.</p>
           </div>
           <button
             type="button"
@@ -114,20 +218,18 @@ const AdminSiteContent = () => {
           </button>
         </div>
 
-        {items.length === 0 ? (
-          <p className="text-gray-500">No image slots yet. Press &quot;Add Missing Image Slots&quot; to create them.</p>
-        ) : (
-          <div className="space-y-12">
-            {Object.entries(sections).map(([section, list]) => (
-              <section key={section}>
-                <h2 className="text-lg font-bold uppercase tracking-wider text-gray-400 mb-6 border-b pb-2">{section}</h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                  {list.map((item) => <Slot key={item.key} item={item} onSaved={saved} />)}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
+        <div className="space-y-12">
+          {Object.entries(sections).map(([section, list]) => (
+            <section key={section}>
+              <h2 className="text-lg font-bold uppercase tracking-wider text-gray-400 mb-6 border-b pb-2">{section}</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                {section === 'Home Page' && <VideoSlot item={video} onSaved={saved} />}
+                {list.map((item) => <Slot key={item.key} item={item} onSaved={saved} />)}
+              </div>
+            </section>
+          ))}
+          {images.length === 0 && <p className="text-gray-500">No image slots yet. Press &quot;Add Missing Image Slots&quot; to create them.</p>}
+        </div>
       </div>
     </div>
   );

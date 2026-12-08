@@ -33,6 +33,9 @@ require.cache[emailPath] = {
   exports: { sendEmail: record, deliverEmail: record, emailStatus: () => ({ configured: true, from: 'noreply@test.invalid' }) }
 };
 
+// A replaced or removed home page video would be deleted from Cloudinary: never sent from a test.
+require(path.join(SERVER, 'node_modules/cloudinary')).v2.uploader.destroy = async () => ({ result: 'ok' });
+
 require(path.join(SERVER, 'node_modules/google-auth-library')).OAuth2Client.prototype.verifyIdToken = async ({ idToken, audience }) => {
   const [kind, email, name] = String(idToken).split(':');
   if (kind !== 'e2e-google' || audience !== process.env.GOOGLE_CLIENT_ID) throw new Error('Wrong recipient');
