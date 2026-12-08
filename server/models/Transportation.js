@@ -16,6 +16,12 @@ const transportationSchema = new mongoose.Schema({
     required: true,
     min: 0
   },
+  // What the owner/operator charges us per vehicle per day. Only admins see it (select: false).
+  costPerDay: {
+    type: Number,
+    min: 0,
+    select: false
+  },
   description: {
     type: String,
     trim: true

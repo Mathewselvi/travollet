@@ -1,121 +1,151 @@
-import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
+import { lazy, Suspense, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { SettingsProvider } from './context/SettingsContext';
+import { ContentProvider } from './context/ContentContext';
+import { TripProvider } from './context/TripContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
-import HomePage from './pages/HomePage';
-import CategoryPage from './pages/CategoryPage';
-import CustomizePage from './pages/CustomizePage';
-import LoginPage from './pages/LoginPage';
-import RegisterPage from './pages/RegisterPage';
-import UserDashboard from './pages/UserDashboard';
-import AdminDashboard from './pages/AdminDashboard';
-import StayDetails from './pages/StayDetails';
-import TransportDetails from './pages/TransportDetails';
-import ActivityDetails from './pages/ActivityDetails';
-import Destinations from './pages/Destinations';
-import Packages from './pages/Packages';
-import PackageDetails from './pages/PackageDetails';
 import ProtectedRoute from './components/ProtectedRoute';
-import PaymentPage from './pages/PaymentPage';
-import BookingSuccessPage from './pages/BookingSuccessPage';
-import BookingDetailsPage from './pages/BookingDetailsPage';
-import PackageBooking from './pages/PackageBooking';
-import GalleryPage from './pages/GalleryPage';
+import ScrollManager from './components/ScrollManager';
+import RevealOnScroll from './components/RevealOnScroll';
 import ChatWidget from './components/ChatWidget';
-import IntroGuide from './components/IntroGuide';
-import './App.css';
+import ToastHost from './components/ui/ToastHost';
+import ConfirmHost from './components/ui/ConfirmHost';
+import PageLoader from './components/ui/PageLoader';
+import HomePage from './pages/HomePage';
+
+// Each page downloads only when it is opened, so visitors never load the admin panel.
+const Packages = lazy(() => import('./pages/Packages'));
+const PackageDetails = lazy(() => import('./pages/PackageDetails'));
+const PackageBooking = lazy(() => import('./pages/PackageBooking'));
+const CustomizePage = lazy(() => import('./pages/CustomizePage'));
+const SearchPage = lazy(() => import('./pages/SearchPage'));
+const CategoryPage = lazy(() => import('./pages/CategoryPage'));
+const StayDetails = lazy(() => import('./pages/StayDetails'));
+const TransportDetails = lazy(() => import('./pages/TransportDetails'));
+const ActivityDetails = lazy(() => import('./pages/ActivityDetails'));
+const Destinations = lazy(() => import('./pages/Destinations'));
+const DestinationDetails = lazy(() => import('./pages/DestinationDetails'));
+const Experiences = lazy(() => import('./pages/Experiences'));
+const StaysPage = lazy(() => import('./pages/StaysPage'));
+const VehiclesPage = lazy(() => import('./pages/VehiclesPage'));
+const FaqPage = lazy(() => import('./pages/FaqPage'));
+const GalleryPage = lazy(() => import('./pages/GalleryPage'));
+const AboutPage = lazy(() => import('./pages/AboutPage'));
+const ContactPage = lazy(() => import('./pages/ContactPage'));
+const PrivacyPolicy = lazy(() => import('./pages/legal/PrivacyPolicy'));
+const TermsPage = lazy(() => import('./pages/legal/TermsPage'));
+const CancellationPolicy = lazy(() => import('./pages/legal/CancellationPolicy'));
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const RegisterPage = lazy(() => import('./pages/RegisterPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const UserDashboard = lazy(() => import('./pages/UserDashboard'));
+const BookingDetailsPage = lazy(() => import('./pages/BookingDetailsPage'));
+const BookingSuccessPage = lazy(() => import('./pages/BookingSuccessPage'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
+const IntroGuide = lazy(() => import('./components/IntroGuide'));
+
+// Links from the old site keep working.
+const PaymentRedirect = () => {
+  const { id } = useParams();
+  return <Navigate to={`/package/${id}`} replace />;
+};
+
+// The welcome tour for first-time visitors to the home page. Its code (and the animation
+// library it uses) only downloads when it is going to show.
+const IntroGate = () => {
+  const { pathname } = useLocation();
+  const [seen] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem('travollet_intro_seen'));
+    } catch {
+      return true;
+    }
+  });
+  if (seen || pathname !== '/') return null;
+  return (
+    <Suspense fallback={null}>
+      <IntroGuide />
+    </Suspense>
+  );
+};
 
 const Layout = ({ children }) => {
-  const location = useLocation();
-  const isAdminRoute = location.pathname.startsWith('/admin');
-
+  const { pathname } = useLocation();
+  const isAdminRoute = pathname.startsWith('/admin');
   return (
     <div className="flex flex-col min-h-screen">
       {!isAdminRoute && <Navbar />}
-      <main className="flex-grow">
-        {children}
-      </main>
+      <main className="flex-grow">{children}</main>
       {!isAdminRoute && <Footer />}
       <ChatWidget />
-      {!isAdminRoute && <IntroGuide />}
+      {!isAdminRoute && <IntroGate />}
+      <RevealOnScroll />
     </div>
   );
 };
 
-import { TripProvider } from './context/TripContext';
-import { ContentProvider } from './context/ContentContext';
-import { useEffect } from 'react';
-import Lenis from 'lenis';
+const protect = (element, adminOnly = false) => <ProtectedRoute adminOnly={adminOnly}>{element}</ProtectedRoute>;
 
 function App() {
-  useEffect(() => {
-    const lenis = new Lenis({
-      duration: 1.2,
-      easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
-      direction: 'vertical',
-      gestureDirection: 'vertical',
-      smooth: true,
-      mouseMultiplier: 1,
-      smoothTouch: false,
-      touchMultiplier: 2,
-    });
-
-    function raf(time) {
-      lenis.raf(time);
-      requestAnimationFrame(raf);
-    }
-
-    requestAnimationFrame(raf);
-
-    return () => {
-      lenis.destroy();
-    };
-  }, []);
-
   return (
     <AuthProvider>
-      <TripProvider>
+      <SettingsProvider>
         <ContentProvider>
-          <Router>
-            <Layout>
-              <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/category/:category" element={<CategoryPage />} />
-                <Route path="/stays/:id" element={<StayDetails />} />
-                <Route path="/transport/:id" element={<TransportDetails />} />
-                <Route path="/activity/:id" element={<ActivityDetails />} />
-                <Route path="/destinations" element={<Destinations />} />
-                <Route path="/packages" element={<Packages />} />
-                <Route path="/packages/:id" element={<PackageDetails />} />
-                <Route path="/packages/:id/book" element={<PackageBooking />} />
-                <Route path="/customize" element={<CustomizePage />} />
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/register" element={<RegisterPage />} />
-                <Route path="/payment/:id" element={<PaymentPage />} />
-                <Route path="/gallery" element={<GalleryPage />} />
-                <Route path="/booking-success/:id" element={<BookingSuccessPage />} />
-                <Route path="/package/:id" element={<BookingDetailsPage />} />
-                <Route
-                  path="/dashboard"
-                  element={
-                    <ProtectedRoute>
-                      <UserDashboard />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/admin/*"
-                  element={
-                    <ProtectedRoute adminOnly>
-                      <AdminDashboard />
-                    </ProtectedRoute>
-                  }
-                />
-              </Routes>
-            </Layout>
-          </Router>
+          <TripProvider>
+            <BrowserRouter>
+              <ScrollManager />
+              <Layout>
+                <Suspense fallback={<PageLoader />}>
+                  <Routes>
+                    <Route path="/" element={<HomePage />} />
+                    <Route path="/packages" element={<Packages />} />
+                    <Route path="/packages/:id" element={<PackageDetails />} />
+                    <Route path="/packages/:id/book" element={<PackageBooking />} />
+                    <Route path="/customize" element={<CustomizePage />} />
+                    <Route path="/search" element={<SearchPage />} />
+                    <Route path="/category/:category" element={<CategoryPage />} />
+                    <Route path="/stays" element={<StaysPage />} />
+                    <Route path="/stays/:id" element={<StayDetails />} />
+                    <Route path="/vehicles" element={<VehiclesPage />} />
+                    <Route path="/transport/:id" element={<TransportDetails />} />
+                    <Route path="/activity/:id" element={<ActivityDetails />} />
+                    <Route path="/destinations" element={<Destinations />} />
+                    <Route path="/destinations/:id" element={<DestinationDetails />} />
+                    <Route path="/experiences" element={<Experiences />} />
+                    <Route path="/gallery" element={<GalleryPage />} />
+                    <Route path="/about" element={<AboutPage />} />
+                    <Route path="/contact" element={<ContactPage />} />
+                    <Route path="/faq" element={<FaqPage />} />
+                    <Route path="/privacy" element={<PrivacyPolicy />} />
+                    <Route path="/terms" element={<TermsPage />} />
+                    <Route path="/cancellation-policy" element={<CancellationPolicy />} />
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/register" element={<RegisterPage />} />
+                    <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                    <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
+                    <Route path="/verify-email/:token" element={<VerifyEmailPage />} />
+                    <Route path="/payment/:id" element={<PaymentRedirect />} />
+                    <Route path="/booking-success/:id" element={<BookingSuccessPage />} />
+                    <Route path="/package/:id" element={protect(<BookingDetailsPage />)} />
+                    <Route path="/dashboard" element={protect(<UserDashboard />)} />
+                    <Route path="/profile" element={protect(<ProfilePage />)} />
+                    <Route path="/admin/*" element={protect(<AdminDashboard />, true)} />
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Routes>
+                </Suspense>
+              </Layout>
+              <ToastHost />
+              <ConfirmHost />
+            </BrowserRouter>
+          </TripProvider>
         </ContentProvider>
-      </TripProvider>
+      </SettingsProvider>
     </AuthProvider>
   );
 }

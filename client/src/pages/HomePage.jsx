@@ -1,79 +1,203 @@
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
+import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Mouse } from 'lucide-react';
 import Marquee from '../components/common/Marquee';
 import BentoGallery from '../components/home/BentoGallery';
-import { useEffect, useRef } from 'react';
-import { useContent } from '../context/ContentContext';
-import philosophyImage from '../assets/philosophy.jpg';
+import TripSearchForm from '../components/TripSearchForm';
+import { useContent } from '../context/hooks';
+import { hideBrokenImage, optimizedImage } from '../utils/images';
+import { scrollToElement } from '../utils/scroll';
+import usePageMeta from '../utils/usePageMeta';
+
+const unsplash = (photo) => `https://images.unsplash.com/photo-${photo}?q=80&w=1200&auto=format&fit=crop`;
+
+// "Plan Your Perfect Munnar Trip". Each photo can be replaced in Admin → Site images (`key`);
+// `focus` keeps the subject of the built-in photo in view on short, wide cards.
+const SERVICES = [
+  { key: 'home_service_stays', title: 'Stays', text: 'Resorts, Homestays & Unique Stays', to: '/stays', Icon: BedDouble, photo: '1578683010236-d716f9a3f461', focus: '50% 60%' },
+  { key: 'home_service_jeep', title: 'Jeep Safaris', text: 'Explore the hills with thrill', to: '/experiences', Icon: CarFront, photo: '1652885363231-b0cb27a13197', focus: '50% 80%' },
+  { key: 'home_service_packages', title: 'Packages', text: 'Curated trips for every traveller', to: '/packages', Icon: MapIcon, photo: '1637066742971-726bee8d9f56', focus: '50% 50%' },
+  { key: 'home_service_bikes', title: 'Bike Rentals', text: 'Ride through Munnar', to: '/vehicles', Icon: Motorbike, photo: '1689600615622-0e6aa9f1a949', focus: '50% 62%' }
+];
+
+const CREAM = 'bg-[#f7f2ec]';
+
+// "Explore. Experience. Unwind." with a hand-drawn line under it.
+const Tagline = ({ className = '' }) => (
+  <p className={`relative w-max pb-3 text-[19px] font-light italic tracking-wide text-white/95 lg:text-[22px] ${className}`}>
+    Explore. Experience. Unwind.
+    <svg aria-hidden="true" viewBox="0 0 120 10" fill="none" className="absolute bottom-0 right-3 h-2.5 w-28 text-white/85 lg:w-32">
+      <path d="M2 8C30 3.5 72 1.5 118 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  </p>
+);
+
+// On phones and tablets the cards are drawn twice in one row that slides left (see .service-track),
+// so the second set (`copy`) is only there to close the loop: hidden from screen readers and the
+// keyboard, and from laptops, which show the four cards without motion.
+const ServiceCard = ({ service, image, copy }) => {
+  const { title, text, to, Icon, photo, focus } = service;
+  return (
+    <Link
+      to={to}
+      tabIndex={copy ? -1 : undefined}
+      aria-hidden={copy || undefined}
+      data-copy={copy || undefined}
+      className={`group relative mr-4 block h-[208px] w-[78vw] max-w-[320px] shrink-0 overflow-hidden rounded-2xl bg-[#1c3326] shadow-[0_14px_30px_-16px_rgba(16,36,24,0.55)] sm:h-[220px] lg:mr-0 lg:aspect-[7/6] lg:h-auto lg:w-auto lg:max-w-none ${copy ? 'lg:hidden' : ''}`}
+    >
+      <img
+        src={optimizedImage(image, 800)}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={hideBrokenImage}
+        className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
+        style={image.includes(photo) ? { objectPosition: focus } : undefined}
+      />
+      <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/0" />
+      <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-5">
+        <div className="min-w-0">
+          <Icon className="mb-2 h-8 w-8 text-white" strokeWidth={1.5} aria-hidden="true" />
+          <h3 className="text-xl font-bold leading-tight text-white">{title}</h3>
+          <p className="mt-1 max-w-[12.5rem] text-sm leading-snug text-white/90">{text}</p>
+        </div>
+        <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full border-[1.5px] border-white/90 bg-black/20 text-white transition-colors duration-300 group-hover:bg-white group-hover:text-black">
+          <ChevronRight className="h-[18px] w-[18px]" strokeWidth={2} />
+        </span>
+      </div>
+    </Link>
+  );
+};
+
+const CATEGORIES = [
+  {
+    id: 'basic',
+    tag: 'Essential',
+    title: 'Basic Explorer',
+    text: 'Perfect for adventurers who value experiences over extravagance. Authentic and grounded.',
+    cta: 'Explore Basic',
+    image: 'home_category_basic',
+    fallback: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=4000&auto=format&fit=crop'
+  },
+  {
+    id: 'premium',
+    tag: 'Elevated',
+    title: 'Premium Comfort',
+    text: 'A perfect balance of comfort and adventure. Carefully selected stays with enhanced amenities.',
+    cta: 'Explore Premium',
+    image: 'home_category_premium',
+    fallback: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1335&auto=format&fit=crop'
+  },
+  {
+    id: 'luxury',
+    tag: 'Exclusive',
+    title: 'Luxury Elite',
+    text: 'Unparalleled service and world-class accommodations. For those who seek the extraordinary.',
+    cta: 'Explore Luxury',
+    image: 'home_category_luxury',
+    fallback: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1287&auto=format&fit=crop'
+  }
+];
 
 const HomePage = () => {
+  usePageMeta('');
   const { content } = useContent();
-  const observerRef = useRef(null);
 
+  // The sliding row of service cards holds still while it is off screen.
+  const serviceRow = useRef(null);
   useEffect(() => {
-    observerRef.current = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('active');
-          }
-        });
-      },
-      { threshold: 0.15, rootMargin: '0px 0px -50px 0px' }
-    );
-
-    const hiddenElements = document.querySelectorAll('.reveal-on-scroll');
-    hiddenElements.forEach((el) => observerRef.current.observe(el));
-
-    return () => {
-      if (observerRef.current) {
-        hiddenElements.forEach((el) => observerRef.current.unobserve(el));
-      }
-    };
+    const row = serviceRow.current;
+    if (!row || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(([entry]) => row.classList.toggle('is-offscreen', !entry.isIntersecting));
+    io.observe(row);
+    return () => io.disconnect();
   }, []);
+
+  const scrollToServices = (event) => {
+    event.preventDefault();
+    scrollToElement(document.getElementById('services'));
+  };
 
   return (
     <div className="min-h-screen bg-white overflow-x-hidden">
-      { }
-      <section className="relative h-screen w-full overflow-hidden">
-        { }
-        <div className="absolute inset-0 w-full h-full">
-          <img
-            src={content.home_hero_bg || "https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop"}
-            alt="Travel Background"
-            className="w-full h-full object-cover animate-ken-burns"
-          />
-          <div className="absolute inset-0 bg-black/40"></div>
+      <section className="relative isolate flex flex-col overflow-hidden bg-[#10241a] text-white lg:min-h-[max(620px,72vh)]">
+        <img
+          src={optimizedImage(content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop', 2000)}
+          alt=""
+          fetchPriority="high"
+          onError={hideBrokenImage}
+          className="absolute inset-0 -z-10 h-full w-full object-cover animate-ken-burns"
+        />
+        {/* Darker at the top (logo and menu), behind the text, and at the bottom. */}
+        <div aria-hidden="true" className="absolute inset-0 -z-10 bg-gradient-to-b from-black/50 via-black/15 to-black/55" />
+        <div aria-hidden="true" className="absolute inset-0 -z-10 hidden bg-gradient-to-r from-black/45 via-black/10 to-transparent lg:block" />
+
+        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-7 pt-[calc(12rem+env(safe-area-inset-top,0px))] pb-14 md:px-10 lg:px-6 lg:pt-[calc(11.25rem+env(safe-area-inset-top,0px))] lg:pb-0">
+          <div className="reveal-on-scroll lg:max-w-[880px]">
+            <p className="flex items-center gap-2.5 text-[13px] font-medium uppercase tracking-[0.12em] lg:text-sm">
+              <MapPin className="h-[18px] w-[18px] shrink-0 text-[#f8c96c]" strokeWidth={2.4} aria-hidden="true" />
+              Munnar, Kerala
+              <span aria-hidden="true" className="ml-1 h-px max-w-[150px] flex-1 bg-white/70 lg:max-w-[80px]" />
+            </p>
+            <h1 className="mt-4 text-[clamp(28px,8.6vw,44px)] font-bold leading-[1.12] tracking-[-0.01em] lg:mt-5 lg:text-[58px] lg:leading-[1.04] xl:text-[64px]">
+              Discover Munnar<br />
+              with <span className="text-[#c1e7b0]">Travollet</span>
+            </h1>
+            <p className="mt-4 text-[17px] leading-normal text-white/95 lg:mt-5 lg:text-xl lg:leading-snug">
+              <span className="block lg:inline">Stays, jeep safaris, packages</span>{' '}
+              and more —<br className="hidden lg:block" />{' '}all in one place.
+            </p>
+            <div className="-mx-3 mt-8 md:mx-0 lg:mt-9">
+              <TripSearchForm idPrefix="home" />
+            </div>
+            <Tagline className="mx-auto mt-10 lg:hidden" />
+          </div>
+
+          <div className="mt-auto hidden items-end justify-between pt-8 lg:flex">
+            <a href="#services" onClick={scrollToServices} className="group flex flex-col items-start text-sm text-white/90 transition-colors hover:text-white">
+              <span className="flex items-center gap-3">
+                <Mouse className="h-7 w-7" strokeWidth={1.5} aria-hidden="true" />
+                Scroll to explore
+              </span>
+              <span aria-hidden="true" className="ml-[13px] mt-2 h-9 w-px bg-white/60" />
+            </a>
+            <Tagline className="mb-7" />
+          </div>
         </div>
 
-        { }
-        <div className="relative z-10 h-full flex flex-col justify-center items-center text-center px-4 reveal-on-scroll">
-          <h1 className="text-4xl md:text-7xl font-extrabold text-white tracking-tight leading-tight mb-6">
-            DISCOVER YOUR <br />
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-white to-gray-400">NEXT ADVENTURE</span>
-          </h1>
-          <p className="text-gray-200 text-lg md:text-xl max-w-2xl mb-10 font-light">
-            Curated luxury travel experiences crafted to create unforgettable memories.
-            Explore the world with unparalleled elegance.
-          </p>
-          <div className="flex flex-col md:flex-row gap-4">
-            <a
-              href="#journey-style"
-              onClick={(e) => {
-                e.preventDefault();
-                const element = document.getElementById('journey-style');
-                if (element) {
-                  element.scrollIntoView({ behavior: 'smooth' });
-                }
-              }}
-              className="btn-unified white cursor-pointer"
-            >
-              Explore packages
-            </a>
+        {/* On phones and tablets the photo ends in a soft curve into the next section. */}
+        <svg aria-hidden="true" viewBox="0 0 400 28" preserveAspectRatio="none" className="absolute inset-x-0 -bottom-px h-5 w-full text-[#f7f2ec] md:h-7 lg:hidden">
+          <path fill="currentColor" d="M0 17C80 25 170 24 250 14C320 6 362 3 400 5V28H0Z" />
+        </svg>
+      </section>
+
+      <section id="services" className={`${CREAM} px-5 pt-12 pb-16 md:px-10 md:pt-14 lg:px-0 lg:pt-10 lg:pb-20`}>
+        <div className="mx-auto max-w-7xl lg:px-6">
+          <div className="reveal-on-scroll text-center">
+            <p className="inline-flex items-center gap-3 text-xs font-medium uppercase tracking-[0.2em] text-[#1d3a29] md:text-[13px]">
+              <span aria-hidden="true" className="h-px w-6 bg-[#1d3a29]/40" />
+              Our Services
+              <span aria-hidden="true" className="h-px w-6 bg-[#1d3a29]/40" />
+            </p>
+            <h2 className="mt-2 text-[26px] font-bold leading-[1.15] text-[#0e1f15] md:text-[30px] lg:text-[32px]">
+              Plan Your Perfect <br className="sm:hidden" />Munnar Trip
+            </h2>
+          </div>
+          <div ref={serviceRow} className="service-row reveal-on-scroll -mx-5 mt-6 overflow-hidden md:-mx-10 lg:mx-0 lg:mt-7 lg:overflow-visible">
+            <div className="service-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:grid-cols-4 lg:gap-4">
+              {[...SERVICES, ...SERVICES].map((service, index) => (
+                <ServiceCard
+                  key={`${service.key}-${index}`}
+                  service={service}
+                  image={content[service.key] || unsplash(service.photo)}
+                  copy={index >= SERVICES.length}
+                />
+              ))}
+            </div>
           </div>
         </div>
       </section>
 
-      { }
       <section id="journey-style" className="py-24 bg-white">
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex justify-between items-end mb-16 reveal-on-scroll">
@@ -81,80 +205,45 @@ const HomePage = () => {
               <h2 className="text-3xl md:text-4xl font-bold text-black mb-2 uppercase tracking-wide">Your Journey Style</h2>
               <p className="text-gray-500 font-light text-lg">Choose the perfect way to explore the world.</p>
             </div>
-            <Link to="/packages" className="btn-unified hidden md:inline-flex items-center">
-              View All <span className="ml-2">&rarr;</span>
-            </Link>
+            <div className="hidden md:flex">
+              <Link to="/packages" className="btn-unified items-center">
+                View All <span className="ml-2">&rarr;</span>
+              </Link>
+            </div>
           </div>
 
           <div className="flex overflow-x-auto snap-x snap-mandatory gap-6 md:grid md:grid-cols-3 md:gap-10 pb-8 md:pb-0 hide-scrollbar">
-            { }
-            <Link to="/category/basic" className="flex-none w-[85vw] md:w-auto snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl">
-              <div className="absolute inset-0">
-                <img
-                  src={content.home_category_basic || "https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=4000&auto=format&fit=crop"}
-                  alt="Basic"
-                  className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
-              </div>
-              <div className="absolute bottom-0 left-0 p-8 md:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
-                <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">Essential</span>
-                <h3 className="text-3xl md:text-4xl font-bold mb-3 md:mb-4 font-serif">Basic Explorer</h3>
-                <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
-                  Perfect for adventurers who value experiences over extravagance. Authentic and grounded.
-                </p>
-                <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
-                  <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">Explore Basic</span>
-                  <span>&rarr;</span>
+            {CATEGORIES.map((category, index) => (
+              <Link
+                key={category.id}
+                to={`/category/${category.id}`}
+                className="flex-none w-[85vw] md:w-auto snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl bg-gray-900"
+                style={index ? { transitionDelay: `${index * 100}ms` } : undefined}
+              >
+                <div className="absolute inset-0">
+                  <img
+                    src={optimizedImage(content[category.image] || category.fallback, 1000)}
+                    alt={category.id.charAt(0).toUpperCase() + category.id.slice(1)}
+                    loading="lazy"
+                    decoding="async"
+                    onError={hideBrokenImage}
+                    className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
                 </div>
-              </div>
-            </Link>
-
-            { }
-            <Link to="/category/premium" className="flex-none w-[85vw] md:w-auto snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl" style={{ transitionDelay: '100ms' }}>
-              <div className="absolute inset-0">
-                <img
-                  src={content.home_category_premium || "https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1335&auto=format&fit=crop"}
-                  alt="Premium"
-                  className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
-              </div>
-              <div className="absolute bottom-0 left-0 p-8 md:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
-                <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">Elevated</span>
-                <h3 className="text-3xl md:text-4xl font-bold mb-3 md:mb-4 font-serif">Premium Comfort</h3>
-                <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
-                  A perfect balance of comfort and adventure. Carefully selected stays with enhanced amenities.
-                </p>
-                <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
-                  <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">Explore Premium</span>
-                  <span>&rarr;</span>
+                <div className="absolute bottom-0 left-0 p-8 md:p-6 lg:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
+                  <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">{category.tag}</span>
+                  <h3 className="text-3xl md:text-2xl lg:text-4xl font-bold mb-3 md:mb-4 font-serif">{category.title}</h3>
+                  <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
+                    {category.text}
+                  </p>
+                  <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:pointer-fine:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
+                    <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">{category.cta}</span>
+                    <span>&rarr;</span>
+                  </div>
                 </div>
-              </div>
-            </Link>
-
-            { }
-            <Link to="/category/luxury" className="flex-none w-[85vw] md:w-auto snap-center group cursor-pointer relative h-[450px] md:h-[500px] overflow-hidden rounded-[30px] md:rounded-[40px] reveal-on-scroll transition-all duration-500 hover:shadow-2xl" style={{ transitionDelay: '200ms' }}>
-              <div className="absolute inset-0">
-                <img
-                  src={content.home_category_luxury || "https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1287&auto=format&fit=crop"}
-                  alt="Luxury"
-                  className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-80 group-hover:opacity-60 transition-opacity duration-500"></div>
-              </div>
-              <div className="absolute bottom-0 left-0 p-8 md:p-10 w-full text-white transform transition-transform duration-500 translate-y-8 group-hover:translate-y-0">
-                <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-3 block">Exclusive</span>
-                <h3 className="text-3xl md:text-4xl font-bold mb-3 md:mb-4 font-serif">Luxury Elite</h3>
-                <p className="text-gray-200 text-sm md:text-base mb-6 md:mb-8 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-100 leading-relaxed font-light">
-                  Unparalleled service and world-class accommodations. For those who seek the extraordinary.
-                </p>
-                <div className="flex items-center space-x-3 text-sm font-medium opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity duration-500 delay-200">
-                  <span className="uppercase tracking-widest border-b border-transparent group-hover:border-white transition-all pb-1">Explore Luxury</span>
-                  <span>&rarr;</span>
-                </div>
-              </div>
-            </Link>
+              </Link>
+            ))}
           </div>
 
           <div className="mt-12 text-center md:hidden reveal-on-scroll">
@@ -165,27 +254,26 @@ const HomePage = () => {
         </div>
       </section>
 
-      { }
       <section className="py-32 bg-gray-50 overflow-hidden">
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex flex-col md:flex-row items-center gap-20">
             <div className="w-full md:w-1/2 reveal-on-scroll">
               <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Our Philosophy</span>
-              <h2 className="text-4xl md:text-6xl font-bold text-black mb-8 leading-tight font-serif">
+              <h2 className="text-4xl lg:text-6xl font-bold text-black mb-8 leading-tight font-serif">
                 Crafting Unforgettable <br />
                 <span className="text-gray-400">Travel Experiences</span>
               </h2>
               <p className="text-gray-600 text-xl mb-12 leading-relaxed font-light">
-                We believe that travel is more than just moving from one place to another. It's about immersion, connection, and transformation.
+                We believe that travel is more than just moving from one place to another. It&apos;s about immersion, connection, and transformation.
                 With over a decade of expertise in luxury travel, we curate journeys that go beyond the ordinary.
               </p>
               <div className="flex gap-16">
                 <div>
-                  <h4 className="text-5xl font-bold text-black mb-2 font-serif">500+</h4>
+                  <p className="text-5xl font-bold text-black mb-2 font-serif">500+</p>
                   <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Journeys Created</p>
                 </div>
                 <div>
-                  <h4 className="text-5xl font-bold text-black mb-2 font-serif">50+</h4>
+                  <p className="text-5xl font-bold text-black mb-2 font-serif">50+</p>
                   <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Destinations</p>
                 </div>
               </div>
@@ -193,11 +281,26 @@ const HomePage = () => {
             <div className="w-full md:w-1/2 relative reveal-on-scroll" style={{ transitionDelay: '200ms' }}>
               <div className="absolute -top-12 -left-12 w-24 h-24 bg-gray-200 rounded-full z-0 opacity-50"></div>
               <div className="absolute -bottom-12 -right-12 w-32 h-32 border-2 border-gray-200 rounded-full z-0 opacity-50"></div>
-              <img
-                src={content.home_philosophy_bg || philosophyImage}
-                alt="Our Story"
-                className="relative z-10 w-full h-[700px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
-              />
+              {content.home_philosophy_bg ? (
+                <img
+                  src={optimizedImage(content.home_philosophy_bg, 1300)}
+                  alt="Our Story"
+                  loading="lazy"
+                  decoding="async"
+                  onError={hideBrokenImage}
+                  className="relative z-10 w-full h-[700px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
+                />
+              ) : (
+                <img
+                  src="/images/about.jpg"
+                  srcSet="/images/about.jpg 900w, /images/about-1300.jpg 1300w"
+                  sizes="(min-width: 768px) 50vw, 100vw"
+                  alt="Our Story"
+                  loading="lazy"
+                  decoding="async"
+                  className="relative z-10 w-full h-[700px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
+                />
+              )}
             </div>
           </div>
         </div>

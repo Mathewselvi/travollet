@@ -5,7 +5,8 @@ const userSchema = new mongoose.Schema({
   name: {
     type: String,
     required: true,
-    trim: true
+    trim: true,
+    maxlength: 80
   },
   email: {
     type: String,
@@ -20,6 +21,7 @@ const userSchema = new mongoose.Schema({
   googleId: {
     type: String
   },
+  // Stored normalised, e.g. +919847012345 (see utils/phone.js).
   phone: {
     type: String,
     trim: true
@@ -28,20 +30,47 @@ const userSchema = new mongoose.Schema({
     type: String,
     enum: ['user', 'admin'],
     default: 'user'
-  }
+  },
+  emailVerified: {
+    type: Boolean,
+    default: false
+  },
+  // Bumped to log the user out everywhere (password change/reset, account takeover protection).
+  tokenVersion: {
+    type: Number,
+    default: 0
+  },
+  emailVerificationTokenHash: String,
+  emailVerificationExpires: Date,
+  resetPasswordTokenHash: String,
+  resetPasswordExpires: Date
 }, {
   timestamps: true
 });
 
 
 userSchema.pre('save', async function () {
-  if (!this.isModified('password')) return;
+  if (!this.isModified('password') || !this.password) return;
   this.password = await bcrypt.hash(this.password, 10);
 });
 
 
 userSchema.methods.comparePassword = async function (candidatePassword) {
-  return await bcrypt.compare(candidatePassword, this.password);
+  if (!this.password) return false;
+  return await bcrypt.compare(String(candidatePassword || ''), this.password);
 };
+
+// Never send secrets to the browser, even by accident.
+userSchema.set('toJSON', {
+  transform: (doc, ret) => {
+    delete ret.password;
+    delete ret.emailVerificationTokenHash;
+    delete ret.emailVerificationExpires;
+    delete ret.resetPasswordTokenHash;
+    delete ret.resetPasswordExpires;
+    delete ret.tokenVersion;
+    return ret;
+  }
+});
 
 module.exports = mongoose.model('User', userSchema);

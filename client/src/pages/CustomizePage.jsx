@@ -1,926 +1,1285 @@
-import { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { userAPI, packageAPI } from '../utils/api';
-import { useAuth } from '../context/AuthContext';
-import { useTrip } from '../context/TripContext';
-
-
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useAuth, useContent, useSettings, useTrip } from '../context/hooks';
 import SkeletonLoader from '../components/common/SkeletonLoader';
+import GuestDetails from '../components/GuestDetails';
+import PlannerGuide from '../components/PlannerGuide';
+import { WhatsAppIcon } from '../components/WhatsAppIcon';
+import { packageAPI, userAPI } from '../utils/api';
+import {
+  addDaysInput, formatDate, formatDateTime, formatMoney, fromDateTimeInput, nightsBetween, plural,
+  toDateTimeInput, todayInput, vehicleTypeLabel
+} from '../utils/format';
+import { firstImage, handleImageError, hideBrokenImage, optimizedImage } from '../utils/images';
+import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
+import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
+import { visitSource } from '../utils/visitSource';
+import { messageFrom, toast } from '../utils/toast';
+import { confirmDialog } from '../utils/confirm';
+import { scrollToElement, scrollToTop } from '../utils/scroll';
+import usePageMeta from '../utils/usePageMeta';
+import { clearTripDraft as clearDraft, readTripDraft as readDraft, writeTripDraft as writeDraft } from '../utils/tripDraft';
+import {
+  firstGuideStep, GUIDE_STEPS, guideStepDone, guideStepIndex, guideStepLabel, guideWanted, nextGuideStep, rememberGuide
+} from '../utils/plannerGuide';
+
+const MAX_NIGHTS = 30;
+const MAX_GUESTS = 50;
+const HERO_IMAGE = 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=2000&auto=format&fit=crop';
+const STYLES = [
+  { id: 'basic', label: 'Basic', desc: 'Essential comfort for explorers.' },
+  { id: 'premium', label: 'Premium', desc: 'Enhanced amenities & style.' },
+  { id: 'luxury', label: 'Luxury', desc: 'Unparalleled opulence.' }
+];
+const STYLE_IDS = STYLES.map((s) => s.id);
+const POINTS = ['Kochi Airport (COK)', 'Aluva Railway Station', 'Ernakulam Junction Railway Station', 'Madurai Airport', 'Coimbatore Airport', 'Other (add details below)'];
+const EMPTY_TRANSFER = {
+  enabled: false, vehicles: [], pickupPoint: POINTS[0], arrivalFlight: '', arrivalTime: '',
+  dropPoint: POINTS[0], departureFlight: '', departureTime: ''
+};
+
+// The part of the page each guide step points at.
+const GUIDE_TARGETS = {
+  dates: 'plan-dates', stay: 'plan-style', vehicle: 'plan-vehicle', experiences: 'plan-experiences', pickup: 'plan-pickup', send: 'trip-summary'
+};
+// The gold outline of a selected stay, used for the part of the page the guide points at.
+const GUIDED = 'border-gold ring-2 ring-gold/30';
+
+const labelClass = 'block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2';
+const fieldClass = 'w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors';
+
+// A trip needs at least one thing: a stay, a vehicle, an experience or a pickup.
+const hasChoice = (form) => Boolean(form.stayId || form.transportationId || form.activities.length
+  || (form.transfer.enabled && form.transfer.vehicles.length));
+
+const validDates = (dates) => {
+  const { checkIn, checkOut } = dates || {};
+  return Boolean(checkIn && checkOut && checkIn >= todayInput() && checkOut > checkIn
+    && nightsBetween(checkIn, checkOut) <= MAX_NIGHTS);
+};
+
+// "₹1,500 - ₹2,000" from the stays of one style that are free on the chosen dates.
+const priceRange = (stays) => {
+  const prices = stays.map((s) => Number(s.pricePerNight)).filter((p) => p > 0);
+  if (!prices.length) return 'Not available';
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  return low === high ? formatMoney(low) : `${formatMoney(low)} - ${formatMoney(high)}`;
+};
+
+// Where the form starts: the saved draft (after logging in or visiting a stay's page), dates from
+// a link or from a stay's page, then anything added to the trip while browsing.
+const initialForm = (searchParams, trip) => {
+  const urlDates = { checkIn: searchParams.get('checkIn') || '', checkOut: searchParams.get('checkOut') || '' };
+  const hasUrlDates = Boolean(urlDates.checkIn && urlDates.checkOut);
+  const urlGuests = Math.min(MAX_GUESTS, Number(searchParams.get('guests')) || 0);
+  const urlStyle = STYLE_IDS.includes(searchParams.get('category')) ? searchParams.get('category') : '';
+  const draft = readDraft();
+
+  if (draft && !draft.editingId) {
+    const category = urlStyle || draft.category;
+    if (!hasUrlDates) return { ...draft, category, datesConfirmed: Boolean(draft.datesConfirmed && validDates(draft.dates)) };
+    const dates = { ...draft.dates, ...urlDates, guests: urlGuests || draft.dates?.guests || 2 };
+    return { ...draft, category, dates, datesConfirmed: validDates(dates) };
+  }
+
+  const tripDates = !hasUrlDates && validDates(trip.dates) ? trip.dates : null;
+  const dates = tripDates
+    ? { checkIn: tripDates.checkIn, checkOut: tripDates.checkOut, guests: Number(tripDates.guests) || 2, rooms: '' }
+    : { ...urlDates, guests: urlGuests || 2, rooms: '' };
+  return {
+    dates,
+    datesConfirmed: Boolean(hasUrlDates || tripDates) && validDates(dates),
+    category: urlStyle || trip.stay?.category || 'basic',
+    stayId: trip.stay?._id || '',
+    transportationId: trip.transportation?._id || '',
+    vehicleCount: 1,
+    activities: trip.sightseeing.map((s) => ({ id: s._id, date: '' })),
+    transfer: EMPTY_TRANSFER,
+    specialRequests: ''
+  };
+};
+
+// The request body the server expects (prices are never sent: the server works them out).
+// The stay is optional: a trip can be just a vehicle, experiences or a pickup.
+const buildPayload = (form) => ({
+  stayId: form.stayId || '',
+  numberOfRooms: form.stayId && form.dates.rooms ? Number(form.dates.rooms) : undefined,
+  transportationId: form.transportationId || '',
+  vehicleCount: form.transportationId ? Number(form.vehicleCount) || 1 : undefined,
+  sightseeingSchedule: form.activities.map((a) => ({ sightseeing: a.id, date: a.date || undefined })),
+  numberOfPeople: Number(form.dates.guests),
+  checkInDate: form.dates.checkIn,
+  checkOutDate: form.dates.checkOut,
+  airportPickup: form.transfer.enabled && form.transfer.vehicles.length > 0,
+  airportTransferDetails: form.transfer.enabled ? {
+    vehicles: form.transfer.vehicles.map(({ vehicleType, count }) => ({ vehicleType, count })),
+    pickupPoint: form.transfer.arrivalTime ? form.transfer.pickupPoint : undefined,
+    arrivalFlight: form.transfer.arrivalFlight || undefined,
+    arrivalTime: fromDateTimeInput(form.transfer.arrivalTime),
+    dropPoint: form.transfer.departureTime ? form.transfer.dropPoint : undefined,
+    departureFlight: form.transfer.departureFlight || undefined,
+    departureTime: fromDateTimeInput(form.transfer.departureTime)
+  } : undefined
+});
+
+// Turns a saved draft booking (from "Edit" in My Trips) back into the form.
+const formFromBooking = (pkg) => ({
+  dates: {
+    checkIn: pkg.checkInDate.slice(0, 10),
+    checkOut: pkg.checkOutDate.slice(0, 10),
+    guests: pkg.numberOfPeople,
+    rooms: pkg.numberOfRooms ? String(pkg.numberOfRooms) : ''
+  },
+  datesConfirmed: pkg.checkInDate.slice(0, 10) >= todayInput(),
+  category: STYLE_IDS.includes(pkg.stayId?.category) ? pkg.stayId.category : 'basic',
+  stayId: pkg.stayId?._id || '',
+  transportationId: pkg.transportationId?._id || '',
+  vehicleCount: pkg.vehicleCount || 1,
+  activities: (pkg.sightseeingSchedule?.length
+    ? pkg.sightseeingSchedule.map((s) => ({ id: s.sightseeing?._id || s.sightseeing, date: s.date.slice(0, 10) }))
+    : (pkg.sightseeingIds || []).map((s) => ({ id: s._id || s, date: '' }))),
+  transfer: pkg.airportPickup && pkg.airportTransferDetails ? {
+    enabled: true,
+    vehicles: (pkg.airportTransferDetails.vehicles || []).map(({ vehicleType, count }) => ({ vehicleType, count })),
+    pickupPoint: pkg.airportTransferDetails.pickupPoint || POINTS[0],
+    arrivalFlight: pkg.airportTransferDetails.arrivalFlight || '',
+    arrivalTime: toDateTimeInput(pkg.airportTransferDetails.arrivalTime),
+    dropPoint: pkg.airportTransferDetails.dropPoint || POINTS[0],
+    departureFlight: pkg.airportTransferDetails.departureFlight || '',
+    departureTime: toDateTimeInput(pkg.airportTransferDetails.departureTime)
+  } : EMPTY_TRANSFER,
+  specialRequests: pkg.specialRequests || ''
+});
+
+const ICONS = {
+  stay: 'M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4',
+  transport: 'M5 10l7-7m0 0l7 7m-7-7v18',
+  experiences: 'M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z'
+};
+
+const PinIcon = () => (
+  <svg className="w-3 h-3 text-gold shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path fillRule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clipRule="evenodd" /></svg>
+);
+
+const Hero = ({ image, eyebrow }) => (
+  <div className="relative text-white pt-32 pb-24 px-6 overflow-hidden bg-black">
+    <div className="absolute inset-0 z-0">
+      {image && <img src={image} alt="" fetchPriority="high" onError={hideBrokenImage} className="w-full h-full object-cover" />}
+      <div className="absolute inset-0 bg-black/60"></div>
+    </div>
+    <div className="relative z-10 max-w-7xl mx-auto text-center">
+      <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-4 block animate-fade-in-up">{eyebrow}</span>
+      <h1 className="text-4xl md:text-5xl font-bold mb-4 font-serif">Customize Your Escape</h1>
+      <p className="text-gray-200 max-w-2xl mx-auto font-light leading-relaxed">
+        Design a travel experience essentially tailored to your preferences. Select your stay, transport, and adventures.
+      </p>
+    </div>
+  </div>
+);
+
+const SectionSkeletons = () => [1, 2, 3].map((i) => (
+  <div key={i} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
+    <div className="flex items-center gap-4 mb-6">
+      <SkeletonLoader height="h-8" width="w-8" className="rounded-full" />
+      <SkeletonLoader height="h-6" width="w-48" />
+    </div>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <SkeletonLoader height="h-48" className="rounded-xl" />
+      <SkeletonLoader height="h-48" className="rounded-xl" />
+    </div>
+  </div>
+));
+
+// Shown while a saved booking is loaded for editing.
+const PlannerSkeleton = () => (
+  <div className="min-h-screen bg-gray-50 pb-20" aria-busy="true">
+    <div className="relative pt-32 pb-24 px-6 bg-black flex flex-col items-center">
+      <SkeletonLoader height="h-4" width="w-48" className="mb-4 bg-gray-800" />
+      <SkeletonLoader height="h-12" width="w-3/4 md:w-1/2" className="mb-4 bg-gray-800" />
+      <SkeletonLoader height="h-6" width="w-full md:w-2/3" className="bg-gray-800" />
+    </div>
+    <div className="max-w-7xl mx-auto px-4 md:px-6 -mt-16 relative z-20">
+      <div className="bg-white p-8 rounded-2xl shadow-xl border border-gray-100 mb-12">
+        <div className="flex justify-center mb-8">
+          <SkeletonLoader height="h-8" width="w-64" />
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {[1, 2, 3].map((i) => <SkeletonLoader key={i} height="h-40" className="rounded-xl" />)}
+        </div>
+      </div>
+      <div className="flex flex-col lg:flex-row gap-8">
+        <div className="flex-1 space-y-12 pb-12">
+          <SectionSkeletons />
+        </div>
+        <div className="lg:w-1/3">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden h-96 p-6">
+            <SkeletonLoader height="h-8" width="w-full" className="mb-6" />
+            <div className="space-y-4">
+              <SkeletonLoader height="h-12" width="w-full" />
+              <SkeletonLoader height="h-12" width="w-full" />
+              <SkeletonLoader height="h-12" width="w-full" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <span className="sr-only" role="status">Loading your trip…</span>
+  </div>
+);
+
+const Section = ({ id, number, title, hint, action, guided, children }) => (
+  <section id={id} className={`bg-white p-6 md:p-8 rounded-2xl shadow-sm border transition-all duration-500 ${guided ? GUIDED : 'border-gray-100'}`}>
+    <div className={`flex flex-wrap items-center gap-4 ${hint ? 'mb-2' : 'mb-6'}`}>
+      <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm shrink-0">{number}</div>
+      <h2 className="text-xl font-bold text-black">{title}</h2>
+      {action}
+    </div>
+    {hint && <p className="text-sm text-gray-500 mb-6 md:ml-12">{hint}</p>}
+    {children}
+  </section>
+);
+
+const Notice = ({ children }) => (
+  <div className="mb-6 p-3 rounded-lg bg-amber-50 text-amber-800 text-sm flex flex-wrap items-center gap-2" role="status">{children}</div>
+);
+
+const ReadOnlyField = ({ id, label, type = 'text', value }) => (
+  <div>
+    <label htmlFor={id} className={labelClass}>{label}</label>
+    <input
+      id={id}
+      type={type}
+      value={value}
+      readOnly
+      className="w-full px-4 py-3 bg-gray-100 border border-gray-300 text-gray-500 rounded-lg focus:outline-none cursor-not-allowed"
+    />
+  </div>
+);
+
+const SummaryRow = ({ icon, label, last, children }) => (
+  <div className={`flex items-start gap-3 ${last ? '' : 'pb-4 border-b border-gray-100'}`}>
+    <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
+      <svg className="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d={icon} /></svg>
+    </div>
+    <div className="min-w-0">
+      <p className="text-xs text-gray-500 uppercase tracking-wide">{label}</p>
+      {children}
+    </div>
+  </div>
+);
+
+const NotSelected = () => <p className="text-sm text-gray-400 italic">Not selected</p>;
+
+const PriceRow = ({ label, amount }) => (
+  <div className="flex justify-between text-sm text-gray-600">
+    <span>{label}</span>
+    <span>{formatMoney(amount)}</span>
+  </div>
+);
 
 const CustomizePage = () => {
-  const { isAuthenticated } = useAuth();
-  const navigate = useNavigate();
+  usePageMeta('Plan your trip', 'Customize your Munnar escape: pick a stay, transport and experiences and see the price as you go. Nothing to pay online.');
   const [searchParams] = useSearchParams();
-  const existingPackageId = searchParams.get('package');
-  const queryCategory = searchParams.get('category');
+  const editingId = searchParams.get('package');
+  const navigate = useNavigate();
+  const { trip, clearTrip } = useTrip();
+  const { isAuthenticated, user } = useAuth();
+  const { content, loading: contentLoading } = useContent();
+  const { settings } = useSettings();
 
-
-
-  const [loading, setLoading] = useState(!!existingPackageId);
-  const [data, setData] = useState({
-    basic: [],
-    premium: [],
-    luxury: [],
-    transportation: [],
-    sightseeing: [],
-    transferVehicles: []
+  const [form, setForm] = useState(() => {
+    if (!editingId) return initialForm(searchParams, trip);
+    const draft = readDraft();
+    return draft?.editingId === editingId ? draft : null;
   });
+  const [phone, setPhone] = useState('');
+  const [guest, setGuest] = useState(EMPTY_GUEST);
+  const [submitting, setSubmitting] = useState(false);
+  const draftIdRef = useRef(editingId);
 
-  const [formData, setFormData] = useState({
-    category: queryCategory && ['basic', 'premium', 'luxury'].includes(queryCategory) ? queryCategory : 'basic',
-    stayId: '',
-    transportationId: '',
-    sightseeingIds: [],
-    numberOfPeople: 1,
-    numberOfDays: 1,
-    checkInDate: '',
-    checkOutDate: '',
-    specialRequests: ''
-  });
-
-  const [airportPickup, setAirportPickup] = useState(false);
-  const [flightDetails, setFlightDetails] = useState({
-    vehicles: [], // Array of { vehicleType, count, price, image }
-    arrivalFlight: '',
-    arrivalTime: '',
-    departureFlight: '',
-    departureTime: ''
-  });
-
-  const [pricing, setPricing] = useState(null);
-
-  const [step, setStep] = useState(0);
-
-  const { trip } = useTrip();
-
-
+  // Step-by-step guide for first-time visitors. It stays on a step until they move on, so a
+  // choice is confirmed where they made it ("Tea Valley Homestay added") before the next step.
+  const [guideOpen, setGuideOpen] = useState(() => !editingId && guideWanted());
+  const [guideStep, setGuideStep] = useState(() => (form ? firstGuideStep(form) : 'dates'));
+  // On phones the guide steps aside once the trip summary (with the Request button) is on screen.
+  const [summaryOnScreen, setSummaryInView] = useState(false);
+  const datesConfirmed = Boolean(form?.datesConfirmed);
+  const summaryInView = datesConfirmed && summaryOnScreen;
   useEffect(() => {
-    if (existingPackageId) {
+    const summary = document.getElementById('trip-summary');
+    if (!summary || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(([entry]) => setSummaryInView(entry.isIntersecting));
+    observer.observe(summary);
+    return () => observer.disconnect();
+  }, [datesConfirmed]);
+  // The floating chat button would cover the guide on phones (CSS in index.css).
+  const guideOnScreen = guideOpen && Boolean(form) && !summaryInView;
+  useEffect(() => {
+    if (!guideOnScreen) return undefined;
+    document.body.dataset.guide = 'open';
+    return () => {
+      delete document.body.dataset.guide;
+    };
+  }, [guideOnScreen]);
 
-      const initEdit = async () => {
-        try {
-          const response = await packageAPI.getPackageDetails(existingPackageId);
-          const pkg = response.data;
-          setFormData({
-            category: pkg.stayId.category,
-            stayId: pkg.stayId._id,
-            transportationId: pkg.transportationId._id,
-            sightseeingIds: pkg.sightseeingIds.map(s => s._id),
-            numberOfPeople: pkg.numberOfPeople,
-            numberOfDays: pkg.numberOfDays,
-            checkInDate: pkg.checkInDate.split('T')[0],
-            checkOutDate: pkg.checkOutDate.split('T')[0],
-            specialRequests: pkg.specialRequests || ''
-          });
-          setStep(1);
-        } catch (e) {
-          console.error("Failed to load existing package", e);
-          setLoading(false);
+  // Editing a saved draft from "My Trips": load it.
+  useEffect(() => {
+    if (!editingId || form) return undefined;
+    let active = true;
+    packageAPI.getPackageDetails(editingId)
+      .then(({ data }) => {
+        if (!active) return;
+        if (data.status !== 'draft') {
+          toast.error('This booking has already been sent, so it can no longer be edited here.');
+          navigate(`/package/${editingId}`, { replace: true });
+          return;
         }
-      };
-      initEdit();
-    } else if (trip.stay || trip.transportation || trip.sightseeing.length > 0) {
-
-      setFormData(prev => ({
-        ...prev,
-        category: trip.stay ? trip.stay.category : (queryCategory || 'basic'),
-        stayId: trip.stay ? trip.stay._id : '',
-        transportationId: trip.transportation ? trip.transportation._id : '',
-        sightseeingIds: trip.sightseeing.map(s => s._id),
-      }));
-
-
-    }
-  }, [existingPackageId, trip]);
-
-
-  useEffect(() => {
-    if (step === 1) {
-
-      if (formData.checkInDate && formData.checkOutDate) {
-        fetchData();
-      }
-    }
-  }, [step, formData.checkInDate, formData.checkOutDate]);
-
-  useEffect(() => {
-
-  }, []);
-
-  useEffect(() => {
-    if (formData.stayId && formData.transportationId) {
-      calculatePricing();
-    }
-  }, [formData.stayId, formData.transportationId, formData.sightseeingIds, formData.numberOfPeople, formData.numberOfDays, airportPickup, flightDetails.vehicles]);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [basicRes, premiumRes, luxuryRes, transportRes, sightseeingRes, transferRes] = await Promise.all([
-        userAPI.getStaysByCategory('basic', { params: { checkIn: formData.checkInDate, checkOut: formData.checkOutDate, guests: formData.numberOfPeople } }),
-        userAPI.getStaysByCategory('premium', { params: { checkIn: formData.checkInDate, checkOut: formData.checkOutDate, guests: formData.numberOfPeople } }),
-        userAPI.getStaysByCategory('luxury', { params: { checkIn: formData.checkInDate, checkOut: formData.checkOutDate, guests: formData.numberOfPeople } }),
-        userAPI.getTransportation({ params: { checkIn: formData.checkInDate, checkOut: formData.checkOutDate } }),
-        userAPI.getSightseeing({ params: { checkIn: formData.checkInDate, checkOut: formData.checkOutDate } }),
-        userAPI.getAirportTransfers()
-      ]);
-
-      setData({
-        basic: basicRes.data,
-        premium: premiumRes.data,
-        luxury: luxuryRes.data,
-        transportation: transportRes.data,
-        sightseeing: sightseeingRes.data,
-        transferVehicles: transferRes.data
+        setForm({ ...formFromBooking(data), editingId });
+      })
+      .catch((error) => {
+        if (!active) return;
+        toast.error(error);
+        navigate('/dashboard', { replace: true });
       });
-    } catch (error) {
-      console.error('Error fetching data:', error);
-    } finally {
-      setLoading(false);
-    }
+    return () => {
+      active = false;
+    };
+  }, [editingId, form, navigate]);
+
+  // Remember the trip while the visitor browses, logs in or refreshes.
+  useEffect(() => {
+    if (form) writeDraft({ ...form, editingId: editingId || undefined });
+  }, [form, editingId]);
+
+  // Stays, vehicles and experiences available for the chosen dates and group.
+  const optionsKey = form?.datesConfirmed ? `${form.dates.checkIn}|${form.dates.checkOut}|${form.dates.guests}` : null;
+  const [options, setOptions] = useState({ key: null });
+  const optionsLoading = Boolean(optionsKey) && options.key !== optionsKey;
+
+  useEffect(() => {
+    if (!optionsKey) return undefined;
+    let active = true;
+    const [checkIn, checkOut, guests] = optionsKey.split('|');
+    const params = { checkIn, checkOut, guests };
+    Promise.all([
+      userAPI.getStays('all', params),
+      userAPI.getTransportation(params),
+      userAPI.getSightseeing(params),
+      userAPI.getAirportTransfers()
+    ])
+      .then(([stays, vehicles, activities, transfers]) => {
+        if (active) {
+          setOptions({
+            key: optionsKey, stays: stays.data, vehicles: vehicles.data, activities: activities.data, transfers: transfers.data, error: false
+          });
+        }
+      })
+      .catch(() => active && setOptions({ key: optionsKey, stays: [], vehicles: [], activities: [], transfers: [], error: true }));
+    return () => {
+      active = false;
+    };
+  }, [optionsKey]);
+
+  // Live price from the server.
+  const pricingKey = useMemo(
+    () => (form?.datesConfirmed && hasChoice(form) ? JSON.stringify(buildPayload(form)) : null),
+    [form]
+  );
+  const [pricing, setPricing] = useState({ key: null, data: null, error: '' });
+  const pricingLoading = Boolean(pricingKey) && pricing.key !== pricingKey;
+
+  useEffect(() => {
+    if (!pricingKey) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      userAPI.calculatePrice(JSON.parse(pricingKey))
+        .then((r) => active && setPricing({ key: pricingKey, data: r.data, error: '' }))
+        .catch((e) => active && setPricing({ key: pricingKey, data: null, error: messageFrom(e) }));
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [pricingKey]);
+
+  if (!form) return <PlannerSkeleton />;
+
+  const heroImage = contentLoading ? null : optimizedImage(content.customize_hero_bg || HERO_IMAGE, 2000);
+  const { dates } = form;
+  const guests = Number(dates.guests) || 1;
+  const nights = nightsBetween(dates.checkIn, dates.checkOut);
+  const optionsReady = Boolean(optionsKey) && options.key === optionsKey;
+  const stays = optionsReady ? options.stays : [];
+  const selectedStay = stays.find((s) => s._id === form.stayId);
+  const style = STYLE_IDS.includes(form.category) ? form.category : (selectedStay?.category || 'basic');
+  const styleStays = stays.filter((s) => s.category === style);
+  const stayGone = optionsReady && form.stayId && !selectedStay;
+  const vehicles = optionsReady ? options.vehicles : [];
+  const selectedVehicle = vehicles.find((v) => v._id === form.transportationId);
+  const vehicleGone = optionsReady && form.transportationId && !selectedVehicle;
+  const activityById = new Map((optionsReady ? options.activities : []).map((a) => [a._id, a]));
+  const missingActivities = optionsReady ? form.activities.filter((a) => !activityById.has(a.id)) : [];
+  const price = pricing.key === pricingKey ? pricing : { data: null, error: '' };
+  const needsPhone = isAuthenticated && !user?.phone;
+  // Requests without an account hold for at most a day (same rule as the server).
+  const holdHours = isAuthenticated ? settings.requestHoldHours || 48 : Math.min(settings.requestHoldHours || 48, 24);
+  const vehicleCount = Number(form.vehicleCount) || 1;
+  const maxVehicles = Math.max(1, Math.min(10, selectedVehicle?.freeCount || 1));
+  const vehicleName = selectedVehicle ? `${vehicleCount > 1 ? `${vehicleCount} × ` : ''}${selectedVehicle.name}` : '';
+  const chosenSomething = hasChoice(form);
+
+  const update = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const updateDates = (changes) => setForm((prev) => ({ ...prev, dates: { ...prev.dates, ...changes } }));
+  const updateTransfer = (changes) => setForm((prev) => ({ ...prev, transfer: { ...prev.transfer, ...changes } }));
+
+  const setCheckIn = (value) => updateDates({
+    checkIn: value,
+    checkOut: !value || (dates.checkOut && dates.checkOut > value) ? dates.checkOut : addDaysInput(value, 2)
+  });
+
+  const changeDates = () => {
+    update({ datesConfirmed: false });
+    scrollToTop();
   };
 
-
-
-  const calculatePricing = async () => {
-    if (!formData.stayId || !formData.transportationId || formData.numberOfPeople < 1 || formData.numberOfDays < 1) {
-      setPricing(null);
-      return;
-    }
-
-    // Since I removed the API call in previous steps (assuming calculation is now client-side or handled differently as per previous "remove unused usage"),
-    // but the original code was making an API call.
-    // Wait, the previous edit removed the API call logic but left the `catch` block.
-    // I need to either restore the API call logic properly OR fully remove the calculatePricing body if it's not needed.
-    // Given the context is "Remove dead code", and I removed `setCalculating`, maybe I broke it.
-    // Let's restore the API call but without `setCalculating`.
-
-    try {
-      const response = await userAPI.calculatePrice({
-        stayId: formData.stayId,
-        transportationId: formData.transportationId,
-        sightseeingIds: formData.sightseeingIds,
-        numberOfPeople: formData.numberOfPeople,
-        numberOfDays: formData.numberOfDays,
-        airportPickup,
-        airportTransferDetails: airportPickup ? {
-          ...flightDetails,
-          price: flightDetails.vehicles.reduce((sum, v) => sum + (v.price * v.count), 0)
-        } : undefined
-      });
-      setPricing(response.data);
-    } catch (error) {
-      console.error('Error calculating price:', error);
-      setPricing(null);
-    }
+  const confirmDates = (event) => {
+    event.preventDefault();
+    const count = Number(dates.guests);
+    if (!dates.checkIn || dates.checkIn < todayInput()) return toast.error('Please choose a check-in date from today onwards.');
+    if (!dates.checkOut || dates.checkOut <= dates.checkIn) return toast.error('Check-out must be after check-in.');
+    if (nights > MAX_NIGHTS) return toast.error(`For stays longer than ${MAX_NIGHTS} nights, please message us for a custom quote.`);
+    if (!Number.isInteger(count) || count < 1 || count > MAX_GUESTS) return toast.error(`Please enter between 1 and ${MAX_GUESTS} travellers.`);
+    // The guide moves on from the dates (or back to where it was, after changing dates).
+    if (guideStep === 'dates') setGuideStep(firstGuideStep({ ...form, datesConfirmed: true }));
+    // Keep each experience on a day inside the new dates.
+    setForm((prev) => ({
+      ...prev,
+      datesConfirmed: true,
+      dates: { ...prev.dates, guests: count },
+      activities: prev.activities.map((a) => (a.date && (a.date < prev.dates.checkIn || a.date > prev.dates.checkOut) ? { ...a, date: '' } : a))
+    }));
+    return undefined;
   };
 
-  const handleInputChange = (e) => {
-    const { name, value, type } = e.target;
-    if (name !== 'sightseeingIds') {
-      setFormData(prev => ({
-        ...prev,
-        [name]: type === 'number' ? parseInt(value) || 0 : value
-      }));
-    }
-  };
-
-  const toggleSightseeing = (id) => {
-    setFormData(prev => {
-      const current = prev.sightseeingIds;
-      if (current.includes(id)) {
-        return { ...prev, sightseeingIds: current.filter(item => item !== id) };
-      } else {
-        return { ...prev, sightseeingIds: [...current, id] };
+  const toggleActivity = (activity) => {
+    setForm((prev) => {
+      if (prev.activities.some((a) => a.id === activity._id)) {
+        return { ...prev, activities: prev.activities.filter((a) => a.id !== activity._id) };
       }
+      const days = activity.availableDays || [];
+      const date = days.find((d) => d > prev.dates.checkIn) || days[0] || '';
+      return { ...prev, activities: [...prev.activities, { id: activity._id, date }] };
     });
   };
 
-  const handleFlightChange = (e) => {
-    const { name, value } = e.target;
-    setFlightDetails(prev => ({
-      ...prev,
-      [name]: value
-    }));
+  const setActivityDay = (id, date) => update({ activities: form.activities.map((a) => (a.id === id ? { ...a, date } : a)) });
+
+  const changeVehicleCount = (option, delta) => {
+    setForm((prev) => {
+      const current = prev.transfer.vehicles.find((v) => v.vehicleType === option.vehicleType)?.count || 0;
+      const count = Math.max(0, Math.min(10, current + delta));
+      const others = prev.transfer.vehicles.filter((v) => v.vehicleType !== option.vehicleType);
+      return { ...prev, transfer: { ...prev.transfer, vehicles: count ? [...others, { vehicleType: option.vehicleType, count }] : others } };
+    });
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const startOver = async () => {
+    const ok = await confirmDialog({ title: 'Start over?', message: 'This clears your dates and choices.', confirmText: 'Start over', danger: true });
+    if (!ok) return;
+    clearDraft();
+    clearTrip();
+    setForm(initialForm(new URLSearchParams(), { stay: null, transportation: null, sightseeing: [], dates: null }));
+    setGuideStep('dates');
+    scrollToTop();
+  };
 
-    if (!isAuthenticated) {
+  const whatsappText = () => {
+    const lines = [
+      'Hi! I would like to book this trip:',
+      `Dates: ${formatDate(dates.checkIn)} – ${formatDate(dates.checkOut)} (${plural(nights, 'night')}), ${plural(guests, 'traveller')}`,
+      selectedStay && `Stay: ${selectedStay.name}${price.data ? ` (${plural(price.data.numberOfRooms, 'room')})` : ''}`,
+      selectedVehicle && `Transport: ${vehicleName}`,
+      form.activities.length > 0 && `Experiences: ${form.activities.map((a) => `${activityById.get(a.id)?.name || 'Experience'}${a.date ? ` (${formatDate(a.date, { year: undefined })})` : ''}`).join(', ')}`,
+      form.transfer.enabled && form.transfer.arrivalTime && `Pickup: ${form.transfer.pickupPoint}, ${formatDateTime(fromDateTimeInput(form.transfer.arrivalTime))}`,
+      form.transfer.enabled && form.transfer.departureTime && `Drop: ${form.transfer.dropPoint}, ${formatDateTime(fromDateTimeInput(form.transfer.departureTime))}`,
+      price.data && `Estimated total: ${formatMoney(price.data.pricing.grandTotal)}`
+    ];
+    return lines.filter(Boolean).join('\n');
+  };
+  const waHref = form.datesConfirmed && chosenSomething ? whatsappLink(settings.whatsappNumber, whatsappText()) : null;
 
-      if (window.confirm("You need to login to continue. Go to login page?")) {
-        navigate('/login');
-      }
-      return;
+  const submit = async () => {
+    if (!form.datesConfirmed) return toast.error('Please choose your dates first.');
+    if (!chosenSomething) return toast.error('Please choose a stay, a vehicle, an experience or a pickup.');
+    if (stayGone) return toast.error('The stay you picked is not free for these dates. Please choose another, or remove it.');
+    if (vehicleGone || missingActivities.length) return toast.error('Some of your choices are not available on these dates. Please update them.');
+    if (form.transfer.enabled) {
+      if (!form.transfer.vehicles.length) return toast.error('Choose a vehicle for your pickup/drop, or switch it off.');
+      if (!form.transfer.arrivalTime && !form.transfer.departureTime) return toast.error('Add your arrival time, departure time, or both.');
     }
+    if (price.error) return toast.error(price.error);
+    if (needsPhone && !isValidPhone(phone)) return toast.error(`Please add your phone number: ${PHONE_HINT}.`);
+    const guestError = isAuthenticated ? '' : guestProblem(guest);
+    if (guestError) return toast.error(guestError);
 
-    if (!formData.checkInDate || !formData.checkOutDate) {
-      alert('Please select check-in and check-out dates');
-      return;
-    }
-
-    if (airportPickup) {
-      if (flightDetails.vehicles.length === 0) {
-        alert('Please select a vehicle for airport transfer.');
-        return;
-      }
-      if (!flightDetails.arrivalTime || !flightDetails.departureTime) {
-        alert('Please provide arrival and departure times for airport pickup/drop.');
-        return;
-      }
-    }
-
+    setSubmitting(true);
     try {
-      const packageData = {
-        ...formData,
-        checkInDate: new Date(formData.checkInDate),
-        checkOutDate: new Date(formData.checkOutDate),
-        airportPickup,
-        airportTransferDetails: airportPickup ? {
-          ...flightDetails,
-          price: flightDetails.vehicles.reduce((sum, v) => sum + (v.price * v.count), 0)
-        } : undefined
-      };
-
-      if (existingPackageId) {
-        await packageAPI.updatePackage(existingPackageId, packageData);
-        navigate(`/payment/${existingPackageId}`);
-      } else {
-        const response = await packageAPI.createPackage(packageData);
-        navigate(`/payment/${response.data.package._id}`);
+      const payload = { ...buildPayload(form), specialRequests: form.specialRequests };
+      // No account: the request is sent in one step with the visitor's name and phone.
+      if (!isAuthenticated) {
+        const { data } = await packageAPI.requestTrip({ ...payload, customer: guestPayload(guest), attribution: visitSource() });
+        rememberGuide(false);
+        clearDraft();
+        clearTrip();
+        navigate(`/booking-success/${data.package._id}`, { state: { booking: data.package } });
+        return undefined;
       }
+      // If sending fails after saving, a retry updates the same draft instead of creating another.
+      if (draftIdRef.current) {
+        await packageAPI.updatePackage(draftIdRef.current, payload);
+      } else {
+        const { data } = await packageAPI.createPackage(payload);
+        draftIdRef.current = data.package._id;
+      }
+      await packageAPI.submitBookingRequest(draftIdRef.current, { phone: needsPhone ? phone : undefined, attribution: visitSource() });
+      rememberGuide(false);
+      clearDraft();
+      clearTrip();
+      navigate(`/booking-success/${draftIdRef.current}`);
     } catch (error) {
-      alert('Error saving package. Please try again.');
-      console.error('Error:', error);
+      toast.error(error);
+    } finally {
+      setSubmitting(false);
     }
+    return undefined;
   };
 
+  const chosenNames = form.activities.map((a) => activityById.get(a.id)?.name).filter(Boolean);
 
-  const currentStays = data[formData.category] || [];
+  // ---------------------------------------------------------------- guide
+  const currentStep = form.datesConfirmed ? (guideStep === 'dates' ? firstGuideStep(form) : guideStep) : 'dates';
+  const guided = (step) => guideOpen && currentStep === step;
+  const showStep = (step) => scrollToElement(document.getElementById(GUIDE_TARGETS[step]));
+  const goToStep = (step) => {
+    setGuideStep(step);
+    showStep(step);
+  };
+  const closeGuide = () => {
+    setGuideOpen(false);
+    rememberGuide(false);
+  };
+  const openGuide = () => {
+    setGuideOpen(true);
+    rememberGuide(true);
+    setGuideStep(form.datesConfirmed ? firstGuideStep(form) : 'dates');
+  };
+  const stepDone = guideStepDone(currentStep, form);
+  const afterStep = nextGuideStep(currentStep, form);
+  const nextButton = { label: `Next: ${guideStepLabel(afterStep)}`, onClick: () => goToStep(afterStep) };
+  const showButton = { label: 'Show me', onClick: () => showStep(currentStep) };
+  const skipButton = (label) => ({ label, onClick: () => goToStep(afterStep) });
+  const travellers = plural(guests, 'traveller');
+  const roomsChosen = Number(dates.rooms) || price.data?.numberOfRooms || selectedStay?.roomsNeeded || 1;
 
-
-  const selectCategory = (cat) => setFormData(prev => ({ ...prev, category: cat, stayId: '' }));
-  const selectStay = (id) => setFormData(prev => ({ ...prev, stayId: id }));
-  const selectTransport = (id) => setFormData(prev => ({ ...prev, transportationId: id }));
-
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 pb-20">
-        { }
-        <div className="relative pt-32 pb-24 px-6 bg-black flex flex-col items-center">
-          <SkeletonLoader height="h-4" width="w-48" className="mb-4 bg-gray-800" />
-          <SkeletonLoader height="h-12" width="w-3/4 md:w-1/2" className="mb-4 bg-gray-800" />
-          <SkeletonLoader height="h-6" width="w-full md:w-2/3" className="bg-gray-800" />
-        </div>
-
-        <div className="max-w-7xl mx-auto px-4 md:px-6 -mt-16 relative z-20">
-          { }
-          <div className="bg-white p-8 rounded-2xl shadow-xl border border-gray-100 mb-12">
-            <div className="flex justify-center mb-8">
-              <SkeletonLoader height="h-8" width="w-64" />
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {[1, 2, 3].map(i => (
-                <SkeletonLoader key={i} height="h-40" className="rounded-xl" />
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-col lg:flex-row gap-8">
-            { }
-            <div className="flex-1 space-y-12 pb-12">
-              {[1, 2, 3].map(i => (
-                <div key={i} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                  <div className="flex items-center gap-4 mb-6">
-                    <SkeletonLoader height="h-8" width="w-8" className="rounded-full" />
-                    <SkeletonLoader height="h-6" width="w-48" />
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <SkeletonLoader height="h-48" className="rounded-xl" />
-                    <SkeletonLoader height="h-48" className="rounded-xl" />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            { }
-            <div className="lg:w-1/3">
-              <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden h-96 p-6">
-                <SkeletonLoader height="h-8" width="w-full" className="mb-6" />
-                <div className="space-y-4">
-                  <SkeletonLoader height="h-12" width="w-full" />
-                  <SkeletonLoader height="h-12" width="w-full" />
-                  <SkeletonLoader height="h-12" width="w-full" />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const airportTransferPrice = airportPickup
-    ? flightDetails.vehicles.reduce((sum, v) => sum + (v.price * v.count), 0)
-    : 0;
+  const guideCopy = () => {
+    switch (currentStep) {
+      case 'dates':
+        return {
+          title: 'When are you coming?',
+          text: 'Choose your dates and how many are travelling, then tap Find Available Options. Next you pick a stay, transport and things to do. Nothing to pay online.'
+        };
+      case 'stay':
+        return stepDone ? {
+          title: `${selectedStay?.name || 'Your stay'} added`,
+          text: `${plural(roomsChosen, 'room')} for ${travellers}. Tap it again to remove it, or tap another stay to change.`,
+          primary: nextButton
+        } : {
+          title: 'Choose where you stay',
+          text: `Pick Basic, Premium or Luxury to see stays at that price, then tap a stay to add it. We work out the rooms for ${travellers}.`,
+          secondary: skipButton('No stay needed'),
+          primary: showButton
+        };
+      case 'vehicle':
+        return stepDone ? {
+          title: `${vehicleName || 'Your vehicle'} added`,
+          text: `For all ${plural(nights, 'day')} of your trip. Use + if your group needs more than one.`,
+          primary: nextButton
+        } : {
+          title: 'Need transport?',
+          text: 'Tap a car with a driver, a jeep or a scooter to add it for your whole trip.',
+          secondary: skipButton('Skip'),
+          primary: showButton
+        };
+      case 'experiences':
+        return stepDone ? {
+          title: `${plural(form.activities.length, 'experience')} added`,
+          text: 'Pick a day for each, or leave "Any day" and we will plan it. You can add more.',
+          primary: nextButton
+        } : {
+          title: 'Add things to do',
+          text: 'Tap an experience to add it, then pick a day for it, or leave "Any day" and we will plan it.',
+          secondary: skipButton('Skip'),
+          primary: showButton
+        };
+      case 'pickup':
+        if (stepDone) return { title: 'Pickup added', text: 'We will meet you at the airport or station at the time you gave.', primary: nextButton };
+        return {
+          title: form.transfer.enabled ? 'Almost there' : 'Arriving by plane or train?',
+          text: form.transfer.enabled
+            ? 'Choose a pickup vehicle, then add your arrival time, departure time, or both.'
+            : 'Switch on Airport Pickup & Drop and we will pick you up from the airport or railway station.',
+          secondary: {
+            label: 'No pickup needed',
+            onClick: () => {
+              updateTransfer({ enabled: false });
+              goToStep(afterStep);
+            }
+          },
+          primary: showButton
+        };
+      default:
+        return chosenSomething ? {
+          title: 'Check and send your request',
+          text: `Check your trip and the price${isAuthenticated ? '' : ', add your name and phone'}, then tap ${editingId ? 'Update & Send Request' : 'Request Booking'}. We confirm by phone or WhatsApp within ${holdHours} hours. Nothing to pay now.`,
+          primary: { label: 'Review & Send', onClick: () => showStep('send') }
+        } : {
+          title: 'Pick at least one thing',
+          text: 'Choose a stay, transport, an experience or a pickup, then send your request.',
+          primary: { label: 'Back to Stays', onClick: () => goToStep('stay') }
+        };
+    }
+  };
+  const stepIndex = guideStepIndex(currentStep);
+  const progress = GUIDE_STEPS.map((step, i) => {
+    if (i === stepIndex) return 'current';
+    return i < stepIndex || guideStepDone(step.id, form) ? 'done' : 'todo';
+  });
+  const showPriceBar = form.datesConfirmed && Boolean(price.data);
 
   return (
-    <div className="min-h-screen bg-gray-50 pb-20">
-      { }
-      <div className="relative text-white pt-32 pb-24 px-6 overflow-hidden">
-        { }
-        <div className="absolute inset-0 z-0">
-          <img
-            src="https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=3649&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D"
-            alt="Background"
-            className="w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-black/60"></div>
-        </div>
-
-        <div className="relative z-10 max-w-7xl mx-auto text-center">
-          <span className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-4 block animate-fade-in-up">Craft Your Journey</span>
-          <h1 className="text-4xl md:text-5xl font-bold mb-4 font-serif">Customize Your Escape</h1>
-          <p className="text-gray-200 max-w-2xl mx-auto font-light leading-relaxed">
-            Design a travel experience essentially tailored to your preferences. Select your stay, transport, and adventures.
-          </p>
-        </div>
-      </div>
+    <div className="min-h-screen bg-gray-50 pb-28 lg:pb-20">
+      <Hero image={heroImage} eyebrow={editingId ? 'Edit Your Journey' : 'Craft Your Journey'} />
 
       <div className="max-w-7xl mx-auto px-4 md:px-6 -mt-16 relative z-20">
-
-        { }
-        {step === 0 && (
-          <div className="bg-white p-8 rounded-2xl shadow-xl border border-gray-100 mb-12 max-w-2xl mx-auto">
+        {!form.datesConfirmed && (
+          <form
+            id="plan-dates"
+            onSubmit={confirmDates}
+            className={`bg-white p-6 md:p-8 rounded-2xl shadow-xl border mb-12 max-w-2xl mx-auto transition-all duration-500 ${guided('dates') ? GUIDED : 'border-gray-100'}`}
+          >
             <h2 className="text-2xl font-bold text-center font-serif text-black mb-8">Start Your Journey</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Check-in Date</label>
+                <label htmlFor="trip-checkin" className={labelClass}>Check-in Date</label>
+                <input id="trip-checkin" type="date" value={dates.checkIn} min={todayInput()} onChange={(e) => setCheckIn(e.target.value)} className={fieldClass} required />
+              </div>
+              <div>
+                <label htmlFor="trip-checkout" className={labelClass}>Check-out Date</label>
                 <input
+                  id="trip-checkout"
                   type="date"
-                  name="checkInDate"
-                  value={formData.checkInDate}
-                  onChange={handleInputChange}
-                  min={new Date().toISOString().split('T')[0]}
-                  className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors"
+                  value={dates.checkOut}
+                  min={dates.checkIn ? addDaysInput(dates.checkIn, 1) : todayInput()}
+                  onChange={(e) => updateDates({ checkOut: e.target.value })}
+                  className={fieldClass}
                   required
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Check-out Date</label>
+                <label htmlFor="trip-guests" className={labelClass}>Number of Travelers</label>
                 <input
-                  type="date"
-                  name="checkOutDate"
-                  value={formData.checkOutDate}
-                  onChange={handleInputChange}
-                  min={formData.checkInDate || new Date().toISOString().split('T')[0]}
-                  className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Number of Travelers</label>
-                <input
+                  id="trip-guests"
                   type="number"
-                  name="numberOfPeople"
-                  value={formData.numberOfPeople}
-                  onChange={handleInputChange}
+                  inputMode="numeric"
                   min="1"
-                  className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors"
+                  max={MAX_GUESTS}
+                  value={dates.guests}
+                  onChange={(e) => updateDates({ guests: e.target.value })}
+                  className={fieldClass}
                   required
                 />
+              </div>
+              <div>
+                <label htmlFor="trip-rooms" className={labelClass}>Rooms</label>
+                <select id="trip-rooms" value={dates.rooms} onChange={(e) => updateDates({ rooms: e.target.value })} className={fieldClass}>
+                  <option value="">Auto (fewest that fit)</option>
+                  {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+                <p className="text-xs text-gray-500 mt-2">Choose more if you&apos;d like extra space.</p>
               </div>
             </div>
-            <button
-              onClick={() => {
-                if (formData.checkInDate && formData.checkOutDate && formData.numberOfPeople > 0) {
-
-                  const start = new Date(formData.checkInDate);
-                  const end = new Date(formData.checkOutDate);
-                  const diffTime = Math.abs(end - start);
-                  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                  setFormData(prev => ({ ...prev, numberOfDays: diffDays }));
-                  setStep(1);
-                } else {
-                  alert("Please fill in all details to proceed.");
-                }
-              }}
-              className="w-full btn-unified bg-black text-white py-4 font-bold uppercase tracking-widest text-sm hover:bg-gray-800"
-            >
+            <button type="submit" className="w-full btn-unified bg-black text-white py-4 font-bold uppercase tracking-widest text-sm hover:bg-gray-800">
               Find Available Options
             </button>
-          </div>
+            {!guideOpen && (
+              <button type="button" onClick={openGuide} className="block mx-auto mt-2 py-2 -mb-2 text-xs text-gray-500 underline hover:text-black">
+                How does this work?
+              </button>
+            )}
+          </form>
         )}
 
-        { }
-        {step >= 1 && (
-          <div className="bg-white p-8 rounded-2xl shadow-xl border border-gray-100 mb-12">
-            <div className="flex items-center justify-center gap-4 mb-8">
-              <span className="bg-black text-white text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">Step 1</span>
-              <h2 className="text-2xl font-bold text-center font-serif text-black">Choose Your Travel Style</h2>
-              <button onClick={() => setStep(0)} className="text-xs text-gray-500 underline ml-4 hover:text-black">Change Dates</button>
-            </div>
+        {form.datesConfirmed && (
+          <>
+            <div id="plan-style" className={`bg-white p-6 md:p-8 rounded-2xl shadow-xl border mb-12 transition-all duration-500 ${guided('stay') ? GUIDED : 'border-gray-100'}`}>
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 mb-8">
+                <span className="bg-black text-white text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">Step 1</span>
+                <h2 className="text-2xl font-bold text-center font-serif text-black">Choose Your Travel Style</h2>
+                <button type="button" onClick={changeDates} className="py-2 -my-2 text-xs text-gray-500 underline md:ml-4 hover:text-black">Change Dates</button>
+                {!guideOpen && <button type="button" onClick={openGuide} className="py-2 -my-2 text-xs text-gray-500 underline hover:text-black">How it works</button>}
+              </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {[
-                { id: 'basic', label: 'Basic', price: '< ₹1,500', desc: 'Essential comfort for explorers.' },
-                { id: 'premium', label: 'Premium', price: '₹1,500 - 3k', desc: 'Enhanced amenities & style.' },
-                { id: 'luxury', label: 'Luxury', price: '₹3,000+', desc: 'Unparalleled opulence.' }
-              ].map((cat) => (
-                <div
-                  key={cat.id}
-                  onClick={() => selectCategory(cat.id)}
-                  className={`cursor-pointer border-2 rounded-xl p-6 transition-all duration-300 hover:shadow-lg text-center ${formData.category === cat.id
-                    ? 'border-gold bg-black text-white transform -translate-y-1'
-                    : 'border-gray-100 bg-gray-50 text-black hover:border-gray-300'
-                    }`}
-                >
-                  <h3 className="font-bold text-xl mb-2">{cat.label}</h3>
-                  <p className={`text-sm font-bold uppercase tracking-wider mb-3 ${formData.category === cat.id ? 'text-gold' : 'text-gray-500'}`}>{cat.price}</p>
-                  <p className={`text-sm ${formData.category === cat.id ? 'text-gray-300' : 'text-gray-500'}`}>{cat.desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {step >= 1 && (
-          <form onSubmit={handleSubmit} className="flex flex-col lg:flex-row gap-8">
-
-            { }
-            <div className="flex-1 space-y-12 pb-12">
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <div className="flex items-center gap-4 mb-6">
-                  <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm">2</div>
-                  <h2 className="text-xl font-bold text-black">Select Accommodation</h2>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {currentStays.map(stay => (
-                    <div
-                      key={stay._id}
-                      onClick={() => selectStay(stay._id)}
-                      className={`group relative rounded-xl overflow-hidden cursor-pointer border-2 transition-all duration-300 ${formData.stayId === stay._id ? 'border-gold ring-2 ring-gold/20' : 'border-transparent hover:shadow-xl'
-                        }`}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6" role="group" aria-label="Travel style">
+                {STYLES.map((s) => {
+                  const active = style === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => update({ category: s.id })}
+                      className={`cursor-pointer border-2 rounded-xl p-6 transition-all duration-300 hover:shadow-lg text-center ${active
+                        ? 'border-gold bg-black text-white transform -translate-y-1'
+                        : 'border-gray-100 bg-gray-50 text-black hover:border-gray-300'}`}
                     >
-                      <div className="aspect-video bg-gray-200 relative">
-                        <img
-                          src={stay.images[0] || 'https://via.placeholder.com/400x300'}
-                          alt={stay.name}
-                          className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent"></div>
-                        <div className="absolute bottom-4 left-4 right-4 text-white">
-                          <h3 className="font-bold text-lg leading-tight mb-1">{stay.name}</h3>
-                          <p className="text-sm opacity-90 flex items-center gap-1">
-                            <svg className="w-3 h-3 text-gold" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clipRule="evenodd" /></svg>
-                            {stay.location}
-                          </p>
-                        </div>
-                        {formData.stayId === stay._id && (
-                          <div className="absolute top-3 right-3 bg-gold text-black text-xs font-bold px-2 py-1 rounded shadow-sm">
-                            SELECTED
-                          </div>
-                        )}
-                      </div>
-                      <div className="p-4 bg-white border-t border-gray-100">
-                        <div className="flex justify-between items-center">
-                          <div>
-                            <p className="text-xs text-gray-500 uppercase tracking-wide">Price / Night</p>
-                            <p className="font-bold text-lg text-black">₹{stay.pricePerNight.toLocaleString()}</p>
-                          </div>
-                          <div className="text-right">
-                            <div className={`w-6 h-6 rounded-full border border-gray-300 flex items-center justify-center ${formData.stayId === stay._id ? 'bg-black border-black' : ''}`}>
-                              {formData.stayId === stay._id && <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <div className="flex items-center gap-4 mb-6">
-                  <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm">3</div>
-                  <h2 className="text-xl font-bold text-black">Choose Transportation</h2>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                  {data.transportation.map(transport => (
-                    <div
-                      key={transport._id}
-                      onClick={() => selectTransport(transport._id)}
-                      className={`cursor-pointer rounded-xl p-4 border transition-all duration-300 ${formData.transportationId === transport._id
-                        ? 'bg-black text-white border-black ring-2 ring-gold/30'
-                        : 'bg-white text-black border-gray-200 hover:border-black'
-                        }`}
-                    >
-                      <div className="aspect-video rounded-lg bg-gray-100 overflow-hidden mb-4">
-                        <img
-                          src={transport.images[0] || 'https://via.placeholder.com/300x200'}
-                          alt={transport.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <h3 className="font-bold text-base mb-1">{transport.name}</h3>
-                      <p className={`text-xs uppercase tracking-wide mb-2 ${formData.transportationId === transport._id ? 'text-gray-400' : 'text-gray-500'}`}>
-                        {transport.type.replace('_', ' ')}
-                      </p>
-                      <div className="flex justify-between items-end">
-                        <span className="font-bold">₹{transport.pricePerDay.toLocaleString()}<span className="text-xs font-normal opacity-70">/day</span></span>
-                        {formData.transportationId === transport._id && (
-                          <span className="w-2 h-2 rounded-full bg-gold"></span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <div className="flex items-center gap-4 mb-6">
-                  <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm">4</div>
-                  <h2 className="text-xl font-bold text-black">Trip Summary</h2>
-                  <button type="button" onClick={() => setStep(0)} className="text-xs text-blue-600 hover:text-blue-800 underline ml-auto">Edit Dates</button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Check-in Date</label>
-                    <input
-                      type="date"
-                      name="checkInDate"
-                      value={formData.checkInDate}
-                      readOnly
-                      className="w-full px-4 py-3 bg-gray-100 border border-gray-300 text-gray-500 rounded-lg focus:outline-none cursor-not-allowed"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Check-out Date</label>
-                    <input
-                      type="date"
-                      name="checkOutDate"
-                      value={formData.checkOutDate}
-                      readOnly
-                      className="w-full px-4 py-3 bg-gray-100 border border-gray-300 text-gray-500 rounded-lg focus:outline-none cursor-not-allowed"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Number of Travelers</label>
-                    <input
-                      type="number"
-                      name="numberOfPeople"
-                      value={formData.numberOfPeople}
-                      readOnly
-                      className="w-full px-4 py-3 bg-gray-100 border border-gray-300 text-gray-500 rounded-lg focus:outline-none cursor-not-allowed"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Duration (Days)</label>
-                    <input
-                      type="number"
-                      name="numberOfDays"
-                      value={formData.numberOfDays}
-                      readOnly
-                      className="w-full px-4 py-3 bg-gray-100 border border-gray-300 text-gray-500 rounded-lg focus:outline-none cursor-not-allowed"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <div className="flex items-center gap-4 mb-6">
-                  <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm">5</div>
-                  <h2 className="text-xl font-bold text-black">Add Experiences (Optional)</h2>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {data.sightseeing.map(sight => (
-                    <div
-                      key={sight._id}
-                      onClick={() => toggleSightseeing(sight._id)}
-                      className={`flex gap-4 p-4 rounded-xl border cursor-pointer transition-all duration-300 ${formData.sightseeingIds.includes(sight._id)
-                        ? 'bg-black border-black text-white'
-                        : 'bg-white border-gray-200 text-black hover:border-black'
-                        }`}
-                    >
-                      <img
-                        src={(sight.images && sight.images[0] && sight.images[0].trim() !== '') ? sight.images[0] : 'https://via.placeholder.com/100'}
-                        alt={sight.name}
-                        className="w-20 h-20 rounded-lg object-cover bg-gray-100"
-                        onError={(e) => { e.target.onerror = null; e.target.src = 'https://via.placeholder.com/100?text=Image+Not+Found'; }}
-                      />
-                      <div className="flex-1">
-                        <div className="flex justify-between items-start">
-                          <h3 className="font-bold text-sm mb-1 line-clamp-1">{sight.name}</h3>
-                          {formData.sightseeingIds.includes(sight._id) && <span className="text-gold text-lg">✓</span>}
-                        </div>
-                        <p className={`text-xs mb-2 ${formData.sightseeingIds.includes(sight._id) ? 'text-gray-400' : 'text-gray-500'}`}>{sight.duration}</p>
-                        <p className="font-bold text-sm">₹{sight.pricePerPerson} <span className="text-xs font-normal opacity-70">/person</span></p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <div className="flex items-center justify-between mb-6">
-                  <div className="flex items-center gap-4">
-                    <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center font-bold text-sm">6</div>
-                    <h2 className="text-xl font-bold text-black">Airport Pickup & Drop</h2>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="sr-only peer"
-                      checked={airportPickup}
-                      onChange={(e) => setAirportPickup(e.target.checked)}
-                    />
-                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-black"></div>
-                    <span className="ml-3 text-sm font-medium text-gray-900">{airportPickup ? 'Yes' : 'No'}</span>
-                  </label>
-                </div>
-
-                {airportPickup && (
-                  <div className="space-y-6 animate-fadeIn">
-
-                    {/* Vehicle Selection */}
-                    <div>
-                      <h3 className="font-bold text-sm uppercase tracking-wide text-gray-500 mb-3">Select Vehicle</h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {data.transferVehicles?.map(vehicle => {
-                          const selected = flightDetails.vehicles.find(v => v.vehicleType === vehicle.vehicleType);
-                          const count = selected?.count || 0;
-
-                          return (
-                            <div
-                              key={vehicle._id}
-                              className={`border rounded-lg p-3 transition-all ${count > 0
-                                ? 'bg-black text-white border-black ring-2 ring-gold/30'
-                                : 'bg-white border-gray-200'
-                                }`}
-                            >
-                              <div className="aspect-video bg-gray-100 rounded mb-2 overflow-hidden">
-                                <img
-                                  src={(vehicle.images && vehicle.images[0] && vehicle.images[0].trim() !== '') ? vehicle.images[0] : 'https://via.placeholder.com/150x100?text=Vehicle'}
-                                  alt={vehicle.vehicleType}
-                                  className="w-full h-full object-cover"
-                                  onError={(e) => { e.target.onerror = null; e.target.src = 'https://via.placeholder.com/150x100?text=Error'; }}
-                                />
-                              </div>
-                              <div className="font-bold text-sm mb-1">{vehicle.vehicleType}</div>
-                              <div className="text-xs opacity-80 mb-2">Max {vehicle.maxPassengers} pax</div>
-                              <div className="flex justify-between items-center">
-                                <span className="font-bold">₹{vehicle.price.toLocaleString()}</span>
-                                <div className="flex items-center gap-2 bg-white rounded text-black px-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setFlightDetails(prev => {
-                                        const existing = prev.vehicles.find(v => v.vehicleType === vehicle.vehicleType);
-                                        let newVehicles;
-                                        if (existing) {
-                                          if (existing.count > 1) {
-                                            newVehicles = prev.vehicles.map(v => v.vehicleType === vehicle.vehicleType ? { ...v, count: v.count - 1 } : v);
-                                          } else {
-                                            newVehicles = prev.vehicles.filter(v => v.vehicleType !== vehicle.vehicleType);
-                                          }
-                                        } else {
-                                          newVehicles = prev.vehicles;
-                                        }
-                                        return { ...prev, vehicles: newVehicles };
-                                      });
-                                    }}
-                                    className="w-6 h-6 flex items-center justify-center hover:bg-gray-100 rounded disabled:opacity-50"
-                                    disabled={count === 0}
-                                  >
-                                    -
-                                  </button>
-                                  <span className="text-sm font-bold w-4 text-center">{count}</span>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setFlightDetails(prev => {
-                                        const existing = prev.vehicles.find(v => v.vehicleType === vehicle.vehicleType);
-                                        let newVehicles;
-                                        if (existing) {
-                                          newVehicles = prev.vehicles.map(v => v.vehicleType === vehicle.vehicleType ? { ...v, count: v.count + 1 } : v);
-                                        } else {
-                                          newVehicles = [...prev.vehicles, {
-                                            vehicleType: vehicle.vehicleType,
-                                            price: vehicle.price,
-                                            image: vehicle.images?.[0],
-                                            count: 1
-                                          }];
-                                        }
-                                        return { ...prev, vehicles: newVehicles };
-                                      });
-                                    }}
-                                    className="w-6 h-6 flex items-center justify-center hover:bg-gray-100 rounded"
-                                  >
-                                    +
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {!flightDetails.vehicles.length && <p className="text-red-500 text-xs mt-2">Please select at least one vehicle.</p>}
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                      <div className="space-y-4">
-                        <h3 className="font-bold text-sm uppercase tracking-wide text-gray-500">Arrival Details</h3>
-                        <div>
-                          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Flight Number</label>
-                          <input
-                            type="text"
-                            name="arrivalFlight"
-                            value={flightDetails.arrivalFlight}
-                            onChange={handleFlightChange}
-                            placeholder="e.g. AI-202"
-                            className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Arrival Time</label>
-                          <input
-                            type="datetime-local"
-                            name="arrivalTime"
-                            value={flightDetails.arrivalTime}
-                            onChange={handleFlightChange}
-                            className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-4">
-                        <h3 className="font-bold text-sm uppercase tracking-wide text-gray-500">Departure Details</h3>
-                        <div>
-                          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Flight Number</label>
-                          <input
-                            type="text"
-                            name="departureFlight"
-                            value={flightDetails.departureFlight}
-                            onChange={handleFlightChange}
-                            placeholder="e.g. AI-203"
-                            className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Departure Time</label>
-                          <input
-                            type="datetime-local"
-                            name="departureTime"
-                            value={flightDetails.departureTime}
-                            onChange={handleFlightChange}
-                            className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              { }
-              <section className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Special Requests</label>
-                <textarea
-                  name="specialRequests"
-                  value={formData.specialRequests}
-                  onChange={handleInputChange}
-                  rows="3"
-                  placeholder="Any special requirements, dietary restrictions, or preferences..."
-                  className="w-full px-4 py-3 bg-white border border-gray-300 text-black rounded-lg focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors"
-                  style={{ color: 'black' }}
-                />
-              </section>
-
-            </div>
-
-            { }
-            <div className="lg:w-1/3 text-black">
-              <div className="sticky top-8 bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
-                <div className="bg-black text-white p-6">
-                  <span className="text-gold text-xs font-bold uppercase tracking-widest block mb-1">Itinerary Preview</span>
-                  <h2 className="text-2xl font-serif">Your Journey</h2>
-                </div>
-
-                <div className="p-6 space-y-6">
-                  { }
-                  <div className="space-y-4">
-                    { }
-                    <div className="flex items-start gap-3 pb-4 border-b border-gray-100">
-                      <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
-                        <svg className="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
-                      </div>
-                      <div>
-                        <p className="text-xs text-gray-500 uppercase tracking-wide">Accommodation</p>
-                        {formData.stayId ? (
-                          <p className="font-bold text-sm text-black">
-                            {currentStays.find(s => s._id === formData.stayId)?.name}
-                          </p>
-                        ) : (
-                          <p className="text-sm text-gray-400 italic">Not selected</p>
-                        )}
-                      </div>
-                    </div>
-
-                    { }
-                    <div className="flex items-start gap-3 pb-4 border-b border-gray-100">
-                      <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
-                        <svg className="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                      </div>
-                      <div>
-                        <p className="text-xs text-gray-500 uppercase tracking-wide">Transportation</p>
-                        {formData.transportationId ? (
-                          <p className="font-bold text-sm text-black">
-                            {data.transportation.find(t => t._id === formData.transportationId)?.name}
-                          </p>
-                        ) : (
-                          <p className="text-sm text-gray-400 italic">Not selected</p>
-                        )}
-                      </div>
-                    </div>
-
-                    { }
-                    <div className="flex items-start gap-3">
-                      <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
-                        <svg className="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" /></svg>
-                      </div>
-                      <div>
-                        <p className="text-xs text-gray-500 uppercase tracking-wide">Experiences</p>
-                        <p className="font-bold text-sm text-black">
-                          {formData.sightseeingIds.length} Selected
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  { }
-                  <div className="bg-gray-50 rounded-xl p-4">
-                    {pricing ? (
-                      <div className="space-y-2">
-                        <div className="flex justify-between text-sm text-gray-600">
-                          <span>Stay Total</span>
-                          <span>₹{Math.round(pricing.pricing.stayTotal).toLocaleString()}</span>
-                        </div>
-                        <div className="flex justify-between text-sm text-gray-600">
-                          <span>Transport Total</span>
-                          <span>₹{Math.round(pricing.pricing.transportationTotal).toLocaleString()}</span>
-                        </div>
-                        <div className="flex justify-between text-sm text-gray-600">
-                          <span>Sightseeing</span>
-                          <span>₹{Math.round(pricing.pricing.sightseeingTotal).toLocaleString()}</span>
-                        </div>
-                        {airportPickup && airportTransferPrice > 0 && (
-                          <div className="flex justify-between text-sm text-gray-600">
-                            <span>Airport Transfer</span>
-                            <span>₹{airportTransferPrice.toLocaleString()}</span>
-                          </div>
-                        )}
-                        <div className="pt-3 mt-3 border-t border-gray-200 flex justify-between items-end">
-                          <span className="text-sm font-bold uppercase text-gray-700">Estimated Total</span>
-                          <span className="text-2xl font-bold text-black">₹{(pricing.pricing.grandTotal + airportTransferPrice).toLocaleString()}</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-center py-4 text-gray-400 text-sm">
-                        Complete your selection to see pricing
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full btn-unified bg-black text-white hover:bg-gold hover:text-black border-black hover:border-gold py-4 text-center disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {loading ? 'Processing...' : (existingPackageId ? 'Update & Pay' : 'Proceed to Payment')}
-                  </button>
-                </div>
+                      <span className="block font-bold text-xl mb-2">{s.label}</span>
+                      <span className={`block text-sm font-bold uppercase tracking-wider mb-3 ${active ? 'text-gold' : 'text-gray-500'}`}>
+                        {optionsReady ? priceRange(stays.filter((stay) => stay.category === s.id)) : '…'}
+                      </span>
+                      <span className={`block text-sm ${active ? 'text-gray-300' : 'text-gray-500'}`}>{s.desc}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-          </form>
-        )
-        }
-      </div >
-    </div >
+            <div className="flex flex-col lg:flex-row gap-8">
+              <div className="flex-1 min-w-0 space-y-12 pb-12">
+                {optionsLoading ? (
+                  <SectionSkeletons />
+                ) : options.error ? (
+                  <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 text-center text-gray-600">
+                    We couldn&apos;t load the options. Please check your connection and refresh the page.
+                  </div>
+                ) : (
+                  <>
+                    <Section
+                      id="plan-stay"
+                      number="2"
+                      title="Select Accommodation"
+                      guided={guided('stay')}
+                      hint={styleStays.length ? 'Only need a vehicle or experiences? Skip this. Tap a selected stay again to remove it.' : null}
+                    >
+                      {stayGone && (
+                        <Notice>
+                          The stay you picked isn&apos;t free for these dates or this group. Please choose another, or
+                          <button type="button" className="underline font-semibold" onClick={() => update({ stayId: '' })}>remove it</button>.
+                        </Notice>
+                      )}
+                      {styleStays.length === 0 ? (
+                        <p className="text-center py-8 text-gray-500 italic">
+                          No {style} stays are free for these dates and group. Try another travel style, other dates, or{' '}
+                          <Link to="/contact" className="underline hover:text-black">ask us</Link>.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                          {styleStays.map((stay) => {
+                            const selected = form.stayId === stay._id;
+                            return (
+                              <div
+                                key={stay._id}
+                                className={`group relative rounded-xl overflow-hidden bg-white border-2 transition-all duration-300 ${selected ? 'border-gold ring-2 ring-gold/20' : 'border-transparent hover:shadow-xl'}`}
+                              >
+                                <button type="button" onClick={() => update({ stayId: selected ? '' : stay._id })} aria-pressed={selected} className="block w-full text-left cursor-pointer">
+                                  <span className="block aspect-video bg-gray-200 relative overflow-hidden">
+                                    <img
+                                      src={firstImage(stay, 700)}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      onError={handleImageError}
+                                      className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                                    />
+                                    <span className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent"></span>
+                                    <span className="absolute bottom-4 left-4 right-4 text-white">
+                                      <span className="block font-bold text-lg leading-tight mb-1">{stay.name}</span>
+                                      {stay.location && <span className="text-sm opacity-90 flex items-center gap-1"><PinIcon />{stay.location}</span>}
+                                    </span>
+                                    {selected && (
+                                      <span className="absolute top-3 right-3 bg-gold text-black text-xs font-bold px-2 py-1 rounded shadow-sm">SELECTED</span>
+                                    )}
+                                  </span>
+                                  <span className="block p-4 bg-white border-t border-gray-100">
+                                    <span className="flex justify-between items-center">
+                                      <span>
+                                        <span className="block text-xs text-gray-500 uppercase tracking-wide">Price / Night</span>
+                                        <span className="block font-bold text-lg text-black">
+                                          {formatMoney(stay.pricePerNight)} <span className="text-xs font-normal text-gray-500">per room</span>
+                                        </span>
+                                      </span>
+                                      <span className={`w-6 h-6 rounded-full border flex items-center justify-center ${selected ? 'bg-black border-black' : 'border-gray-300'}`}>
+                                        {selected && <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}
+                                      </span>
+                                    </span>
+                                    <span className="block text-xs text-gray-500 mt-2">
+                                      Sleeps {stay.maxOccupancy} per room · you need {plural(stay.roomsNeeded || 1, 'room')}
+                                      {stay.freeRooms !== undefined && stay.freeRooms <= 3 ? ` · only ${stay.freeRooms} left` : ''}
+                                    </span>
+                                  </span>
+                                </button>
+                                <Link to={`/stays/${stay._id}`} className="block px-4 pb-4 bg-white text-xs font-bold uppercase tracking-wider text-gray-500 hover:text-black">
+                                  View Details &rarr;<span className="sr-only">: {stay.name}</span>
+                                </Link>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Section>
+
+                    <Section id="plan-vehicle" guided={guided('vehicle')} number="3" title="Choose Transportation (Optional)" hint={vehicles.length ? 'Tap a selected vehicle again to remove it.' : null}>
+                      {vehicleGone && <Notice>The vehicle you picked isn&apos;t free on these dates. Please choose another or remove it.</Notice>}
+                      {vehicles.length === 0 ? (
+                        <p className="text-center py-8 text-gray-500 italic">No vehicles are free on these dates. We can still help: mention it in your special requests.</p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                          {vehicles.map((vehicle) => {
+                            const selected = form.transportationId === vehicle._id;
+                            return (
+                              <button
+                                key={vehicle._id}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => update({ transportationId: selected ? '' : vehicle._id, vehicleCount: 1 })}
+                                className={`text-left cursor-pointer rounded-xl p-4 border transition-all duration-300 ${selected
+                                  ? 'bg-black text-white border-black ring-2 ring-gold/30'
+                                  : 'bg-white text-black border-gray-200 hover:border-black'}`}
+                              >
+                                <span className="block aspect-video rounded-lg bg-gray-100 overflow-hidden mb-4">
+                                  <img src={firstImage(vehicle, 500)} alt="" loading="lazy" decoding="async" onError={handleImageError} className="w-full h-full object-cover" />
+                                </span>
+                                <span className="block font-bold text-base mb-1">{vehicle.name}</span>
+                                <span className={`block text-xs uppercase tracking-wide mb-2 ${selected ? 'text-gray-400' : 'text-gray-500'}`}>{vehicleTypeLabel(vehicle.type)}</span>
+                                <span className="flex justify-between items-end">
+                                  <span className="font-bold">{formatMoney(vehicle.pricePerDay)}<span className="text-xs font-normal opacity-70">/day</span></span>
+                                  {selected && <span className="w-2 h-2 rounded-full bg-gold"></span>}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {selectedVehicle && (
+                        <div className="mt-6 flex flex-wrap items-center gap-4">
+                          <span className="text-xs font-bold uppercase tracking-wider text-gray-700">How many {selectedVehicle.name}?</span>
+                          <div className="flex items-center gap-2 border border-gray-300 rounded-lg px-1">
+                            <button
+                              type="button"
+                              onClick={() => update({ vehicleCount: Math.max(1, vehicleCount - 1) })}
+                              disabled={vehicleCount <= 1}
+                              className="w-8 h-8 flex items-center justify-center hover:bg-gray-100 rounded disabled:opacity-50"
+                              aria-label={`One fewer ${selectedVehicle.name}`}
+                            >
+                              -
+                            </button>
+                            <span className="text-sm font-bold w-5 text-center" aria-live="polite">{vehicleCount}</span>
+                            <button
+                              type="button"
+                              onClick={() => update({ vehicleCount: Math.min(maxVehicles, vehicleCount + 1) })}
+                              disabled={vehicleCount >= maxVehicles}
+                              className="w-8 h-8 flex items-center justify-center hover:bg-gray-100 rounded disabled:opacity-50"
+                              aria-label={`One more ${selectedVehicle.name}`}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <span className="text-xs text-gray-500">{plural(selectedVehicle.freeCount || 1, 'vehicle')} free on these dates</span>
+                        </div>
+                      )}
+                    </Section>
+
+                    <Section
+                      number="4"
+                      title="Trip Summary"
+                      action={(
+                        <div className="ml-auto flex items-center gap-4">
+                          <button type="button" onClick={changeDates} className="py-2 -my-2 text-xs text-blue-600 hover:text-blue-800 underline">Edit Dates</button>
+                          <button type="button" onClick={startOver} className="py-2 -my-2 text-xs text-gray-500 hover:text-black underline">Start over</button>
+                        </div>
+                      )}
+                    >
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <ReadOnlyField id="summary-checkin" label="Check-in Date" type="date" value={dates.checkIn} />
+                        <ReadOnlyField id="summary-checkout" label="Check-out Date" type="date" value={dates.checkOut} />
+                        <ReadOnlyField id="summary-guests" label="Number of Travelers" value={guests} />
+                        <ReadOnlyField id="summary-nights" label="Duration (Nights)" value={nights} />
+                      </div>
+                    </Section>
+
+                    <Section
+                      id="plan-experiences"
+                      guided={guided('experiences')}
+                      number="5"
+                      title="Add Experiences (Optional)"
+                      hint={options.activities.length ? 'Pick a day for each experience, or leave it to us.' : null}
+                    >
+                      {missingActivities.length > 0 && (
+                        <Notice>
+                          {plural(missingActivities.length, 'experience')} you picked can&apos;t be booked on these dates.
+                          <button type="button" className="underline font-semibold" onClick={() => update({ activities: form.activities.filter((a) => activityById.has(a.id)) })}>
+                            Remove
+                          </button>
+                        </Notice>
+                      )}
+                      {options.activities.length === 0 ? (
+                        <p className="text-center py-8 text-gray-500 italic">No experiences have places left on these dates.</p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {options.activities.map((activity) => {
+                            const chosen = form.activities.find((a) => a.id === activity._id);
+                            const days = activity.availableDays || [];
+                            return (
+                              <div
+                                key={activity._id}
+                                className={`p-4 rounded-xl border transition-all duration-300 ${chosen
+                                  ? 'bg-black border-black text-white'
+                                  : 'bg-white border-gray-200 text-black hover:border-black'}`}
+                              >
+                                <button type="button" onClick={() => toggleActivity(activity)} aria-pressed={Boolean(chosen)} className="w-full flex gap-4 text-left cursor-pointer">
+                                  <img src={firstImage(activity, 200)} alt="" loading="lazy" decoding="async" onError={handleImageError} className="w-20 h-20 rounded-lg object-cover bg-gray-100 shrink-0" />
+                                  <span className="flex-1 min-w-0">
+                                    <span className="flex justify-between items-start gap-2">
+                                      <span className="font-bold text-sm mb-1 line-clamp-1">{activity.name}</span>
+                                      {chosen && <span className="text-gold text-lg leading-none" aria-hidden="true">✓</span>}
+                                    </span>
+                                    <span className={`block text-xs mb-2 ${chosen ? 'text-gray-400' : 'text-gray-500'}`}>{activity.duration}</span>
+                                    <span className="block font-bold text-sm">
+                                      {formatMoney(activity.pricePerPerson)} <span className="text-xs font-normal opacity-70">/person</span>
+                                    </span>
+                                  </span>
+                                </button>
+                                {chosen && (
+                                  <label className="flex items-center gap-3 mt-4">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Day</span>
+                                    <select
+                                      value={chosen.date}
+                                      onChange={(e) => setActivityDay(activity._id, e.target.value)}
+                                      aria-label={`Day for ${activity.name}`}
+                                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-sm"
+                                    >
+                                      <option value="">Any day (we&apos;ll plan it)</option>
+                                      {days.map((day) => <option key={day} value={day}>{formatDate(day, { weekday: 'short', year: undefined })}</option>)}
+                                      {chosen.date && !days.includes(chosen.date) && (
+                                        <option value={chosen.date}>{formatDate(chosen.date, { weekday: 'short', year: undefined })} (no places left)</option>
+                                      )}
+                                    </select>
+                                  </label>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Section>
+
+                    <Section
+                      id="plan-pickup"
+                      guided={guided('pickup')}
+                      number="6"
+                      title="Airport Pickup & Drop"
+                      hint="From the airport or railway station to Munnar and back. Price is per vehicle."
+                      action={(
+                        <label className="ml-auto inline-flex items-center cursor-pointer py-2 -my-2">
+                          <input
+                            type="checkbox"
+                            className="sr-only peer"
+                            checked={form.transfer.enabled}
+                            onChange={(e) => updateTransfer({ enabled: e.target.checked })}
+                            aria-label="I need an airport or station pickup or drop"
+                          />
+                          <span className="relative w-11 h-6 bg-gray-200 rounded-full peer-focus-visible:ring-2 peer-focus-visible:ring-gold peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-black"></span>
+                          <span className="ml-3 text-sm font-medium text-gray-900" aria-hidden="true">{form.transfer.enabled ? 'Yes' : 'No'}</span>
+                        </label>
+                      )}
+                    >
+                      {form.transfer.enabled && (
+                        <div className="space-y-6">
+                          <div>
+                            <h3 className="font-bold text-sm uppercase tracking-wide text-gray-500 mb-3">Select Vehicle</h3>
+                            {options.transfers.length === 0 ? (
+                              <p className="text-gray-500 italic">Pickup vehicles are not listed yet. Mention your needs in your special requests and we will arrange it.</p>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {options.transfers.map((option) => {
+                                  const count = form.transfer.vehicles.find((v) => v.vehicleType === option.vehicleType)?.count || 0;
+                                  return (
+                                    <div
+                                      key={option._id}
+                                      className={`border rounded-lg p-3 transition-all ${count > 0 ? 'bg-black text-white border-black ring-2 ring-gold/30' : 'bg-white border-gray-200'}`}
+                                    >
+                                      <div className="aspect-video bg-gray-100 rounded mb-2 overflow-hidden">
+                                        <img src={firstImage(option, 400)} alt="" loading="lazy" decoding="async" onError={handleImageError} className="w-full h-full object-cover" />
+                                      </div>
+                                      <div className="font-bold text-sm mb-1">{option.vehicleType}</div>
+                                      <div className="text-xs opacity-80 mb-2">Max {option.maxPassengers} pax</div>
+                                      <div className="flex justify-between items-center">
+                                        <span className="font-bold">{formatMoney(option.price)}</span>
+                                        <div className="flex items-center gap-2 bg-white rounded text-black px-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => changeVehicleCount(option, -1)}
+                                            disabled={!count}
+                                            className="w-6 h-6 flex items-center justify-center hover:bg-gray-100 rounded disabled:opacity-50"
+                                            aria-label={`One fewer ${option.vehicleType}`}
+                                          >
+                                            -
+                                          </button>
+                                          <span className="text-sm font-bold w-4 text-center" aria-live="polite">{count}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => changeVehicleCount(option, 1)}
+                                            disabled={count >= 10}
+                                            className="w-6 h-6 flex items-center justify-center hover:bg-gray-100 rounded disabled:opacity-50"
+                                            aria-label={`One more ${option.vehicleType}`}
+                                          >
+                                            +
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {options.transfers.length > 0 && !form.transfer.vehicles.length && (
+                              <p className="text-red-500 text-xs mt-2">Please select at least one vehicle.</p>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <fieldset className="space-y-4">
+                              <legend className="font-bold text-sm uppercase tracking-wide text-gray-500 mb-4">Arrival Details</legend>
+                              <div>
+                                <label htmlFor="pickup-point" className={labelClass}>Pickup Point</label>
+                                <select id="pickup-point" value={form.transfer.pickupPoint} onChange={(e) => updateTransfer({ pickupPoint: e.target.value })} className={fieldClass}>
+                                  {POINTS.map((p) => <option key={p}>{p}</option>)}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="arrival-flight" className={labelClass}>Flight / Train Number</label>
+                                <input
+                                  id="arrival-flight"
+                                  value={form.transfer.arrivalFlight}
+                                  onChange={(e) => updateTransfer({ arrivalFlight: e.target.value })}
+                                  placeholder="e.g. AI-202"
+                                  maxLength={40}
+                                  className={fieldClass}
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="arrival-time" className={labelClass}>Arrival Time</label>
+                                <input
+                                  id="arrival-time"
+                                  type="datetime-local"
+                                  value={form.transfer.arrivalTime}
+                                  onChange={(e) => updateTransfer({ arrivalTime: e.target.value })}
+                                  className={fieldClass}
+                                />
+                              </div>
+                            </fieldset>
+
+                            <fieldset className="space-y-4">
+                              <legend className="font-bold text-sm uppercase tracking-wide text-gray-500 mb-4">Departure Details</legend>
+                              <div>
+                                <label htmlFor="drop-point" className={labelClass}>Drop Point</label>
+                                <select id="drop-point" value={form.transfer.dropPoint} onChange={(e) => updateTransfer({ dropPoint: e.target.value })} className={fieldClass}>
+                                  {POINTS.map((p) => <option key={p}>{p}</option>)}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="departure-flight" className={labelClass}>Flight / Train Number</label>
+                                <input
+                                  id="departure-flight"
+                                  value={form.transfer.departureFlight}
+                                  onChange={(e) => updateTransfer({ departureFlight: e.target.value })}
+                                  placeholder="e.g. AI-203"
+                                  maxLength={40}
+                                  className={fieldClass}
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="departure-time" className={labelClass}>Departure Time</label>
+                                <input
+                                  id="departure-time"
+                                  type="datetime-local"
+                                  value={form.transfer.departureTime}
+                                  onChange={(e) => updateTransfer({ departureTime: e.target.value })}
+                                  className={fieldClass}
+                                />
+                              </div>
+                            </fieldset>
+                          </div>
+                          <p className="text-xs text-gray-500">Fill in the arrival, the departure, or both. Leave a time empty if you don&apos;t need that leg.</p>
+                        </div>
+                      )}
+                    </Section>
+
+                    <section className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-gray-100">
+                      <label htmlFor="trip-notes" className={labelClass}>Special Requests</label>
+                      <textarea
+                        id="trip-notes"
+                        rows="3"
+                        maxLength={1000}
+                        value={form.specialRequests}
+                        onChange={(e) => update({ specialRequests: e.target.value })}
+                        placeholder="Any special requirements, dietary restrictions, or preferences..."
+                        className={fieldClass}
+                      />
+                    </section>
+                  </>
+                )}
+              </div>
+
+              <aside id="trip-summary" className="lg:w-1/3 text-black">
+                <div className={`lg:sticky lg:top-28 bg-white rounded-2xl shadow-xl border overflow-hidden transition-all duration-500 ${guided('send') ? GUIDED : 'border-gray-100'}`}>
+                  <div className="bg-black text-white p-6">
+                    <span className="text-gold text-xs font-bold uppercase tracking-widest block mb-1">Itinerary Preview</span>
+                    <h2 className="text-2xl font-serif">Your Journey</h2>
+                    <p className="text-sm text-gray-400 mt-1">
+                      {formatDate(dates.checkIn, { year: undefined })} – {formatDate(dates.checkOut, { year: undefined })} · {plural(nights, 'night')} · {plural(guests, 'traveller')}
+                    </p>
+                  </div>
+
+                  <div className="p-6 space-y-6">
+                    <div className="space-y-4">
+                      <SummaryRow icon={ICONS.stay} label="Accommodation">
+                        {selectedStay ? (
+                          <p className="font-bold text-sm text-black">
+                            {selectedStay.name}
+                            {price.data && <span className="font-normal text-gray-500"> · {plural(price.data.numberOfRooms, 'room')}</span>}
+                          </p>
+                        ) : <NotSelected />}
+                      </SummaryRow>
+                      <SummaryRow icon={ICONS.transport} label="Transportation">
+                        {selectedVehicle ? <p className="font-bold text-sm text-black">{vehicleName}</p> : <NotSelected />}
+                      </SummaryRow>
+                      <SummaryRow icon={ICONS.experiences} label="Experiences" last>
+                        <p className="font-bold text-sm text-black">{form.activities.length} Selected</p>
+                        {chosenNames.length > 0 && <p className="text-xs text-gray-500 mt-1">{chosenNames.join(', ')}</p>}
+                      </SummaryRow>
+                    </div>
+
+                    <div className="bg-gray-50 rounded-xl p-4">
+                      {!chosenSomething ? (
+                        <div className="text-center py-4 text-gray-400 text-sm">Complete your selection to see pricing</div>
+                      ) : pricingLoading ? (
+                        <div className="text-center py-4 text-gray-400 text-sm">Updating price…</div>
+                      ) : price.error ? (
+                        <div className="text-center py-4 text-red-600 text-sm">{price.error}</div>
+                      ) : price.data ? (
+                        <div className="space-y-2">
+                          {form.stayId && <PriceRow label="Stay Total" amount={price.data.pricing.stayTotal} />}
+                          {(form.stayId || form.transportationId) && <PriceRow label="Transport Total" amount={price.data.pricing.transportationTotal} />}
+                          {(form.stayId || form.activities.length > 0) && <PriceRow label="Sightseeing" amount={price.data.pricing.sightseeingTotal} />}
+                          {price.data.pricing.airportTransfer > 0 && <PriceRow label="Airport Transfer" amount={price.data.pricing.airportTransfer} />}
+                          <div className="pt-3 mt-3 border-t border-gray-200 flex justify-between items-end">
+                            <span className="text-sm font-bold uppercase text-gray-700">Estimated Total</span>
+                            <span className="text-2xl font-bold text-black">{formatMoney(price.data.pricing.grandTotal)}</span>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {needsPhone && (
+                      <div>
+                        <label htmlFor="trip-phone" className={labelClass}>Your Phone (WhatsApp)</label>
+                        <input
+                          id="trip-phone"
+                          type="tel"
+                          autoComplete="tel"
+                          placeholder="98470 12345"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          className={fieldClass}
+                        />
+                        <p className="text-xs text-gray-500 mt-2">So we can confirm your trip with you.</p>
+                      </div>
+                    )}
+
+                    {!isAuthenticated && (
+                      <GuestDetails
+                        value={guest}
+                        onChange={setGuest}
+                        idPrefix="trip-guest"
+                        labelClass={labelClass}
+                        fieldClass={fieldClass}
+                        hintClass="text-xs text-gray-500 mt-2"
+                        className="space-y-4"
+                        loginState={{ from: { pathname: '/customize', search: editingId ? `?package=${editingId}` : '' } }}
+                      />
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={submit}
+                      disabled={submitting || optionsLoading || pricingLoading}
+                      className="w-full btn-unified bg-black text-white hover:bg-gold hover:text-black border-black hover:border-gold py-4 text-center disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {submitting ? 'Sending Request...' : editingId ? 'Update & Send Request' : 'Request Booking'}
+                    </button>
+                    {waHref && (
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-widest text-gray-600 hover:text-[#128C7E] transition-colors"
+                      >
+                        <WhatsAppIcon className="w-4 h-4 text-[#25D366]" /> Or send this plan on WhatsApp
+                      </a>
+                    )}
+                    <p className="text-xs text-gray-400 text-center leading-relaxed">
+                      Nothing to pay online. We confirm within {holdHours} hours by phone or WhatsApp, then you pay us directly.
+                    </p>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </>
+        )}
+      </div>
+
+      {(guideOpen || showPriceBar) && (
+        <div className="no-print fixed z-30 inset-x-0 bottom-0 lg:inset-x-auto lg:left-6 lg:bottom-6 lg:w-[320px] flex flex-col pointer-events-none">
+          {guideOpen && (
+            <div
+              className={`pointer-events-auto px-3 pb-3 lg:p-0 ${summaryInView ? 'max-lg:hidden' : ''}`}
+              style={showPriceBar ? undefined : { marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
+            >
+              <PlannerGuide stepIndex={stepIndex} progress={progress} done={stepDone} onClose={closeGuide} {...guideCopy()} />
+            </div>
+          )}
+          {showPriceBar && (
+            <div
+              className="lg:hidden pointer-events-auto bg-white border-t border-gray-200 px-4 py-3 flex items-center justify-between gap-3 shadow-[0_-4px_20px_rgba(0,0,0,0.08)]"
+              style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}
+            >
+              <div>
+                <p className="text-xs text-gray-500 uppercase tracking-wide">Estimated Total</p>
+                <p className="text-lg font-bold text-black">{formatMoney(price.data.pricing.grandTotal)}</p>
+              </div>
+              <button
+                type="button"
+                className="px-5 py-3 bg-black text-white text-xs font-bold uppercase tracking-widest hover:bg-gold hover:text-black transition-colors"
+                onClick={() => scrollToElement(document.getElementById('trip-summary'))}
+              >
+                Review &amp; Request
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 };
 

@@ -1,189 +1,75 @@
 const express = require('express');
-const router = express.Router();
 const SiteContent = require('../models/SiteContent');
 const { adminAuth } = require('../middleware/auth');
-const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 
+const router = express.Router();
 
-const { storage } = require('../config/cloudinary');
+// Images the admin can replace in Admin → Site images. The website uses its own fallback
+// image for any slot that has not been created yet.
+const DEFAULTS = [
+    { key: 'home_hero_bg', label: 'Home: main banner', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'home_service_stays', label: 'Home: Stays card (also the Stays page banner)', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1578683010236-d716f9a3f461?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_service_jeep', label: 'Home: Jeep Safaris card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1652885363231-b0cb27a13197?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_service_packages', label: 'Home: Packages card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_service_bikes', label: 'Home: Bike Rentals card (also the Bikes & Vehicles page banner)', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1689600615622-0e6aa9f1a949?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_category_basic', label: 'Home: Basic stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_category_premium', label: 'Home: Premium stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_category_luxury', label: 'Home: Luxury stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_philosophy_bg', label: 'Home: about us photo', section: 'Home Page', imageUrl: '/images/about.jpg' },
+    { key: 'login_hero_bg', label: 'Login page photo', section: 'Account Pages', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1400&q=80' },
+    { key: 'register_hero_bg', label: 'Sign-up page photo', section: 'Account Pages', imageUrl: 'https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?auto=format&fit=crop&w=1400&q=80' },
+    { key: 'destinations_hero_bg', label: 'Destinations banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1542224566-6e85f2e6772f?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'packages_hero_bg', label: 'Packages banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'customize_hero_bg', label: 'Plan-your-trip banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'experiences_hero_bg', label: 'Experiences banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'gallery_hero_bg', label: 'Gallery banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1500835556837-99ac94a94552?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'about_hero_bg', label: 'About us banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1593693411515-c20261bcad6e?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'contact_hero_bg', label: 'Contact banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1506461883276-594a12b11cf3?q=80&w=1920&auto=format&fit=crop' },
+    { key: 'category_basic_hero', label: 'Basic stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'category_premium_hero', label: 'Premium stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'category_luxury_hero', label: 'Luxury stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1920&q=80' }
+];
 
-const upload = multer({ storage: storage });
+const isImageUrl = (url) => typeof url === 'string' && (/^https:\/\/\S+$/i.test(url) || /^\/images\/[\w./-]+$/.test(url));
 
-// Debugging Model Loading
-console.log('SiteContent Model Loaded:', SiteContent);
 
 router.get('/', async (req, res) => {
-    console.log('[CONTENT] GET / request received');
-    try {
-        if (!SiteContent) {
-            throw new Error('SiteContent model is undefined');
-        }
-        console.log('[CONTENT] Querying DB...');
-        const content = await SiteContent.find({});
-        console.log('[CONTENT] Found items:', content ? content.length : 'null');
-        res.json(content);
-    } catch (error) {
-        console.error('[CONTENT] CRITICAL ERROR:', error);
-        res.status(500).json({ message: 'Server error', error: error.message, stack: error.stack });
-    }
-});
-
-router.put('/:key', adminAuth, upload.single('image'), async (req, res) => {
-    try {
-        const { key } = req.params;
-        const content = await SiteContent.findOne({ key });
-
-        if (!content) {
-            return res.status(404).json({ message: 'Content key not found' });
-        }
-
-        if (req.file) {
-            // Cloudinary returns the URL in file.path
-            content.imageUrl = req.file.path;
-        } else if (req.body.imageUrl) {
-            content.imageUrl = req.body.imageUrl;
-        }
-
-        content.updatedAt = Date.now();
-        await content.save();
-
-        res.json(content);
-    } catch (error) {
-        console.error('Update Content Error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+    const content = await SiteContent.find({}).sort({ section: 1, label: 1 });
+    res.json(content);
 });
 
 
-
-
-router.post('/initialize', async (req, res) => {
-    try {
-        const defaults = [
-
-            {
-                key: 'home_hero_bg',
-                label: 'Hero Background',
-                section: 'Home Page',
-                imageUrl: 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop',
-                description: 'Main banner video/image'
-            },
-            {
-                key: 'home_category_basic',
-                label: 'Basic Explorer Card',
-                section: 'Home Page',
-                imageUrl: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=4000&auto=format&fit=crop',
-                description: 'Image for Basic category card'
-            },
-            {
-                key: 'home_category_premium',
-                label: 'Premium Comfort Card',
-                section: 'Home Page',
-                imageUrl: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1335&auto=format&fit=crop',
-                description: 'Image for Premium category card'
-            },
-            {
-                key: 'home_category_luxury',
-                label: 'Luxury Elite Card',
-                section: 'Home Page',
-                imageUrl: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1287&auto=format&fit=crop',
-                description: 'Image for Luxury category card'
-            },
-            {
-                key: 'home_philosophy_bg',
-                label: 'Philosophy Section',
-                section: 'Home Page',
-
-
-
-                imageUrl: '/assets/philosophy.jpg',
-                description: 'Image for Our Philosophy section'
-            },
-
-            {
-                key: 'login_hero_bg',
-                label: 'Login Hero',
-                section: 'Auth Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?ixlib=rb-4.0.3&auto=format&fit=crop&w=1500&q=80',
-                description: 'Side image on Login page'
-            },
-            {
-                key: 'register_hero_bg',
-                label: 'Register Hero',
-                section: 'Auth Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?ixlib=rb-4.0.3&auto=format&fit=crop&w=1500&q=80',
-                description: 'Side image on Register page'
-            },
-
-            {
-                key: 'destinations_hero_bg',
-                label: 'Destinations Hero',
-                section: 'Main Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1542224566-6e85f2e6772f?ixlib=rb-4.0.3&auto=format&fit=crop&w=1976&q=80',
-                description: 'Banner for Destinations page'
-            },
-            {
-                key: 'packages_hero_bg',
-                label: 'Packages Hero',
-                section: 'Main Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?ixlib=rb-4.0.3&auto=format&fit=crop&w=2021&q=80',
-                description: 'Banner for Packages page'
-            },
-            {
-                key: 'customize_hero_bg',
-                label: 'Customize Hero',
-                section: 'Main Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=3649&auto=format&fit=crop',
-                description: 'Banner for Customize page'
-            },
-            {
-                key: 'gallery_hero_bg',
-                label: 'Gallery Page Hero',
-                section: 'Main Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1500835556837-99ac94a94552?q=80&w=1920&auto=format&fit=crop',
-                description: 'Banner for Gallery page'
-            },
-
-            {
-                key: 'category_basic_hero',
-                label: 'Basic Category Hero',
-                section: 'Category Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80',
-                description: 'Hero for Basic Collection'
-            },
-            {
-                key: 'category_premium_hero',
-                label: 'Premium Category Hero',
-                section: 'Category Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80',
-                description: 'Hero for Premium Collection'
-            },
-            {
-                key: 'category_luxury_hero',
-                label: 'Luxury Category Hero',
-                section: 'Category Pages',
-                imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80',
-                description: 'Hero for Luxury Collection'
-            }
-        ];
-
-        for (const item of defaults) {
-
-
-
-            const existing = await SiteContent.findOne({ key: item.key });
-            if (!existing) {
-                await SiteContent.create(item);
-            }
-        }
-
-        res.json({ message: 'Content initialized successfully' });
-    } catch (error) {
-        console.error('Initialize Error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+// Body: { imageUrl } — the admin's browser has already uploaded the file to Cloudinary.
+router.put('/:key', adminAuth, async (req, res) => {
+    const imageUrl = typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (!isImageUrl(imageUrl)) {
+        return res.status(400).json({ message: 'Please upload an image first.' });
     }
+
+    let content = await SiteContent.findOne({ key: req.params.key });
+    if (!content) {
+        const known = DEFAULTS.find((item) => item.key === req.params.key);
+        if (!known) return res.status(404).json({ message: 'Unknown image slot' });
+        content = new SiteContent(known);
+    }
+    content.imageUrl = imageUrl;
+    content.updatedAt = Date.now();
+    await content.save();
+
+    res.json(content);
+});
+
+
+// Creates any image slots that don't exist yet (existing images are kept).
+router.post('/initialize', adminAuth, async (req, res) => {
+    let created = 0;
+    for (const item of DEFAULTS) {
+        const result = await SiteContent.updateOne({ key: item.key }, { $setOnInsert: item }, { upsert: true });
+        if (result.upsertedCount) created += 1;
+    }
+    // Older installs pointed this slot at a path that does not exist in production builds.
+    await SiteContent.updateOne({ key: 'home_philosophy_bg', imageUrl: '/assets/philosophy.jpg' }, { imageUrl: '/images/about.jpg' });
+    res.json({ message: created ? `Added ${created} image slot(s).` : 'All image slots already exist.' });
 });
 
 module.exports = router;

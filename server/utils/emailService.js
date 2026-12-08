@@ -1,31 +1,59 @@
 const nodemailer = require('nodemailer');
+const { adminEmails } = require('./authConfig');
 
-const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: process.env.SMTP_PORT,
-    secure: process.env.SMTP_PORT == 465, // true for 465, false for other ports
-    auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-    },
+const smtp = () => ({
+  host: String(process.env.SMTP_HOST || '').trim(),
+  port: Number(process.env.SMTP_PORT) || 587,
+  user: String(process.env.SMTP_USER || '').trim(),
+  pass: String(process.env.SMTP_PASS || '').trim()
 });
 
-const sendEmail = async (to, subject, html) => {
-    try {
-        console.log(`[EMAIL] Attempting to send email to ${to}`);
-        const info = await transporter.sendMail({
-            from: `"Travollet" <${process.env.SMTP_USER}>`, // sender address
-            to,
-            subject,
-            html,
-        });
+let transporter = null;
 
-        console.log("[EMAIL] Message sent: %s", info.messageId);
-        return info;
-    } catch (error) {
-        console.error("[EMAIL] Error sending email: ", error);
-        return null;
-    }
+const getTransporter = () => {
+  if (transporter) return transporter;
+  const { host, port, user, pass } = smtp();
+  if (!host || !user || !pass) return null;
+  transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass }
+  });
+  return transporter;
 };
 
-module.exports = { sendEmail };
+// Whether emails can go out, and from which address (shown in Admin → Settings). No secrets.
+const emailStatus = () => ({
+  configured: Boolean(getTransporter()),
+  from: getTransporter() ? smtp().user : ''
+});
+
+// Sends an email and throws if it can't (Admin → Settings → Send a Test Email shows why).
+// Replies go to `replyTo`; otherwise to the admin address when emails are sent from another
+// account, so a customer who answers an email reaches the team.
+const deliverEmail = async (to, subject, html, { replyTo } = {}) => {
+  const mailer = getTransporter();
+  if (!mailer) throw new Error('Emails are not set up: SMTP_HOST, SMTP_USER and SMTP_PASS are needed on the server.');
+  const from = smtp().user;
+  const reply = replyTo || adminEmails().find((email) => email !== from.toLowerCase());
+  return mailer.sendMail({
+    from: `"${String(process.env.EMAIL_FROM_NAME || 'Travollet').replace(/["\r\n]/g, '')}" <${from}>`,
+    to,
+    subject,
+    html,
+    ...(reply ? { replyTo: reply } : {})
+  });
+};
+
+// Sends an email. Never throws: a failed email must not break a booking or a login.
+const sendEmail = async (to, subject, html, options) => {
+  try {
+    return await deliverEmail(to, subject, html, options);
+  } catch (error) {
+    console.error('[EMAIL] Not sent:', subject, '-', error.message);
+    return null;
+  }
+};
+
+module.exports = { sendEmail, deliverEmail, emailStatus };

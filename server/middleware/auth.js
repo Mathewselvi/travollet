@@ -1,54 +1,62 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getJwtSecret } = require('../utils/jwtSecret');
 
+const SAFE_FIELDS = '-password -emailVerificationTokenHash -resetPasswordTokenHash';
+
+// Resolves the logged-in user from the "Authorization: Bearer <token>" header.
+// A token stops working when the user's tokenVersion changes (password change/reset).
+const authenticate = async (req) => {
+  const header = req.header('Authorization') || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!token) return { status: 401, message: 'Please log in to continue.' };
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, getJwtSecret());
+  } catch (error) {
+    if (error.message.includes('JWT_SECRET')) throw error; // server misconfiguration, not a bad token
+    return { status: 401, message: 'Your session has expired. Please log in again.' };
+  }
+
+  const user = await User.findById(decoded.userId).select(SAFE_FIELDS);
+  if (!user || (decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+    return { status: 401, message: 'Your session has expired. Please log in again.' };
+  }
+  return { user };
+};
 
 const auth = async (req, res, next) => {
   try {
-    const token = req.header('Authorization')?.replace('Bearer ', '');
-
-    if (!token) {
-      return res.status(401).json({ message: 'Access denied. No token provided.' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'travollet_secret_key');
-    const user = await User.findById(decoded.userId).select('-password');
-
-    if (!user) {
-      return res.status(401).json({ message: 'Invalid token.' });
-    }
-
-    req.user = user;
-    next();
+    const result = await authenticate(req);
+    if (!result.user) return res.status(result.status).json({ message: result.message });
+    req.user = result.user;
+    return next();
   } catch (error) {
-    res.status(401).json({ message: 'Invalid token.' });
+    return next(error);
   }
 };
 
+// For things anyone may do, signed in or not (sending a booking request as a guest).
+// No token: carries on as a guest. A token that is sent must be valid, so a signed-in
+// customer whose session ran out is asked to log in again instead of silently becoming a guest.
+const optionalAuth = async (req, res, next) => {
+  if (!req.header('Authorization')) return next();
+  return auth(req, res, next);
+};
 
 const adminAuth = async (req, res, next) => {
   try {
-    const token = req.header('Authorization')?.replace('Bearer ', '');
-
-    if (!token) {
-      return res.status(401).json({ message: 'Access denied. No token provided.' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'travollet_secret_key');
-    const user = await User.findById(decoded.userId).select('-password');
-
-    if (!user) {
-      return res.status(401).json({ message: 'Invalid token.' });
-    }
-
-    if (user.role !== 'admin') {
+    const result = await authenticate(req);
+    if (!result.user) return res.status(result.status).json({ message: result.message });
+    if (result.user.role !== 'admin') {
       return res.status(403).json({ message: 'Access denied. Admin privileges required.' });
     }
-
-    req.user = user;
-    next();
+    req.user = result.user;
+    return next();
   } catch (error) {
-    res.status(401).json({ message: 'Authentication failed.' });
+    return next(error);
   }
 };
 
-module.exports = { auth, adminAuth };
+module.exports = { auth, optionalAuth, adminAuth };

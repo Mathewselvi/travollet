@@ -12,6 +12,12 @@ const airportTransferSchema = new mongoose.Schema({
         required: true,
         min: 0
     },
+    // What the driver charges us per vehicle. Only admins see it (select: false).
+    cost: {
+        type: Number,
+        min: 0,
+        select: false
+    },
     description: {
         type: String,
         trim: true

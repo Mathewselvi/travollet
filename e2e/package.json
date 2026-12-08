@@ -1,0 +1,12 @@
+{
+  "name": "travollet-e2e",
+  "private": true,
+  "description": "Browser tests for the whole site against a throwaway database",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^10.4.3",
+    "playwright": "^1.65.2"
+  }
+}

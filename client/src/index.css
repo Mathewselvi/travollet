@@ -1,36 +1,23 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@100;200;300;400;500;600;700;800;900&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
 @import "tailwindcss";
+
+@theme {
+  --color-gold: #d4af37;
+  --font-sans: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+}
 
 :root {
   font-family: 'Poppins', system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
-
-  
-  
+  color: #111;
+  /* Dark behind the page (seen when a phone or trackpad "bounces" at the top or bottom). */
   background-color: #242424;
-
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-
-
-input,
-textarea,
-select {
-  color: #000000 !important;
-  background-color: #ffffff !important;
-}
-
-
-::placeholder {
-  color: #9ca3af !important;
-  
-  opacity: 1;
 }
 
 html,
@@ -38,49 +25,106 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
-  overflow-x: hidden;
   width: 100%;
+  overflow-x: clip;
 }
 
-@theme {
-  --color-gold: #d4af37;
-  --font-sans: 'Poppins', sans-serif;
-  --font-serif: 'Poppins', sans-serif;
-  
-  --font-display: 'Poppins', sans-serif;
+body {
+  background-color: #fff;
 }
 
-
-.reveal-on-scroll {
-  opacity: 0;
-  transform: translateY(30px);
-  filter: blur(10px);
-  transition: all 1s cubic-bezier(0.16, 1, 0.3, 1);
+main {
+  min-height: 100vh;
+  position: relative;
 }
 
-.reveal-on-scroll.active {
+/* Form fields always use a light look, whatever the page or device theme. */
+input,
+textarea,
+select {
+  color: #000000 !important;
+  background-color: #ffffff !important;
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+  background-color: #f3f4f6 !important;
+  color: #6b7280 !important;
+}
+
+::placeholder {
+  color: #9ca3af !important;
   opacity: 1;
-  transform: translateY(0);
-  filter: blur(0);
 }
 
-
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* Fields drawn on the home search card: no box of their own, the card is the box. */
+.bare-field {
+  background-color: transparent !important;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
-.animate-fade-in-up {
-  animation: fadeInUp 0.8s ease-out forwards;
+/* Date fields on the home search card. Clicking anywhere on one opens the calendar (Chrome and
+   Edge otherwise open it only from their own small icon, which the card replaces). */
+.date-field {
+  position: relative;
 }
 
+.date-field::-webkit-calendar-picker-indicator {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* iPhones centre the chosen date; keep it on the left, under its label. */
+.date-field::-webkit-date-and-time-value {
+  margin: 0;
+  text-align: left;
+}
+
+/* Until a date is chosen the card shows its own grey "dd/mm/yyyy" (iPhones show nothing), so the
+   browser's own placeholder stays hidden unless someone is typing in the field. */
+.date-field.date-empty:not(:focus) {
+  color: transparent !important;
+}
+
+:focus-visible {
+  outline: 2px solid #d4af37;
+  outline-offset: 2px;
+}
+
+/* ---------- Shared building blocks ---------- */
+
+.label {
+  @apply block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2;
+}
+
+.input {
+  @apply w-full px-4 py-3 border border-gray-300 rounded-lg text-black bg-white transition-colors focus:outline-none focus:border-black focus:ring-1 focus:ring-black disabled:bg-gray-100 disabled:text-gray-500;
+  font-size: 16px; /* stops iPhones zooming into the field */
+}
+
+.card {
+  @apply bg-white rounded-2xl shadow-sm border border-gray-100;
+}
+
+.btn-primary {
+  @apply inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-black text-white text-sm font-bold uppercase tracking-wider transition-colors hover:bg-gold hover:text-black disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-black disabled:hover:text-white;
+}
+
+.btn-secondary {
+  @apply inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg border-2 border-black text-black text-sm font-bold uppercase tracking-wider transition-colors hover:bg-black hover:text-white disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.btn-danger {
+  @apply inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-red-600 text-white text-sm font-bold uppercase tracking-wider transition-colors hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed;
+}
 
 .btn-unified {
   @apply px-8 py-3 border-2 border-black text-black text-sm font-medium uppercase tracking-widest transition-all duration-300 inline-block cursor-pointer;
@@ -88,7 +132,7 @@ body {
 }
 
 .btn-unified:hover {
-  @apply bg-black text-white transform -translate-y-1 shadow-lg;
+  @apply bg-black text-white -translate-y-1 shadow-lg;
 }
 
 .btn-unified.white {
@@ -99,7 +143,6 @@ body {
   @apply bg-white text-black;
 }
 
-
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -109,38 +152,161 @@ body {
   scrollbar-width: none;
 }
 
+/* ---------- Motion ---------- */
+
+/* Sections fade and slide in as they scroll into view (see RevealOnScroll.jsx). Only opacity and
+   transform move, which the graphics chip animates without repainting the page. Shadow and border
+   are listed so the hover effects on the cards still ease in. */
+.reveal-on-scroll {
+  opacity: 0;
+  transform: translateY(30px);
+  transition-property: opacity, transform, box-shadow, border-color;
+  transition-duration: 1s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.reveal-on-scroll.active {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* The soft blur-in of the original design, on laptops and desktops. Phones and tablets skip it:
+   blurring a whole section on every frame is what made scrolling stutter there. */
+@media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
+  .reveal-on-scroll {
+    filter: blur(10px);
+    transition-property: opacity, transform, filter, box-shadow, border-color;
+  }
+
+  /* "none", not blur(0): a section that has appeared must not keep a filter layer while the page scrolls. */
+  .reveal-on-scroll.active {
+    filter: none;
+  }
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.8s ease-out forwards;
+}
 
 @keyframes scroll {
-  from {
-    transform: translateX(0);
-  }
-
-  to {
-    transform: translateX(-50%);
-  }
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
 }
 
 .animate-scroll {
   animation: scroll 60s linear infinite;
   display: flex;
-  
 }
 
 .animate-scroll:hover {
   animation-play-state: paused;
 }
 
+/* Home "Our Services" cards on phones and tablets: one row sliding slowly to the left, round and
+   round (the cards are drawn twice, so the loop has no gap). It holds still while touched, hovered
+   or off screen. Laptops show the four cards side by side without motion. */
+@keyframes service-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+.service-track {
+  animation: service-slide 34s linear infinite;
+}
+
+.service-track:hover,
+.service-track:active,
+.service-row.is-offscreen .service-track {
+  animation-play-state: paused;
+}
+
+@media (min-width: 1024px) {
+  .service-track {
+    animation: none;
+  }
+}
 
 @keyframes kenBurns {
-  0% {
-    transform: scale(1);
-  }
-
-  100% {
-    transform: scale(1.1);
-  }
+  0% { transform: scale(1); }
+  100% { transform: scale(1.1); }
 }
 
 .animate-ken-burns {
   animation: kenBurns 20s ease-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-on-scroll {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+
+  /* No sliding: the service cards become a row you swipe yourself. */
+  .service-track {
+    animation: none !important;
+  }
+
+  .service-row {
+    overflow-x: auto;
+  }
+
+  .service-track [data-copy] {
+    display: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Printing a booking voucher ---------- */
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #fff;
+  }
+
+  .print-plain {
+    box-shadow: none !important;
+    border: 1px solid #ddd !important;
+  }
+}
+
+/* Lenis smooth scrolling */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+/* Inner scrolling areas (phone menu, dialogs, chat, photo strips): reaching their end does not
+   scroll the page behind them. */
+[data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+/* A form dialog is open: keep the floating chat button from covering it. */
+body[data-modal='open'] .chat-launcher {
+  display: none;
+}
+
+/* The trip planner guide sits at the bottom of the screen on phones, where the chat button is. */
+@media (max-width: 1023.98px) {
+  body[data-guide='open'] .chat-launcher {
+    display: none;
+  }
 }

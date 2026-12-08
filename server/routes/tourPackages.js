@@ -1,190 +1,141 @@
 const express = require('express');
-const { auth, adminAuth } = require('../middleware/auth');
+const mongoose = require('mongoose');
+const { optionalAuth } = require('../middleware/auth');
 const TourPackage = require('../models/TourPackage');
 const Package = require('../models/Package');
-const { checkAvailability } = require('../utils/availability');
+const { parseGuestCount, parseStartDate } = require('../utils/pricing');
+const { planPackage } = require('../utils/packagePlan');
+const { sendBookingRequestEmails } = require('../utils/bookingEmails');
+const { attributionFrom } = require('../utils/attribution');
+const {
+  requestExpiry, guestContact, accountContact, tourPackageCost, forCustomer, cleanSpecialRequests, guestRequestLimits
+} = require('../utils/bookingRequest');
+
 const router = express.Router();
 
+const GROUPS = ['couple', 'family', 'friends', 'solo'];
 
+const populatePackage = (query) => query
+  .populate('stayId')
+  .populate('transportationId')
+  .populate('sightseeingIds');
+
+const optionalGuests = (value) => {
+  const guests = Number(value);
+  return Number.isInteger(guests) && guests >= 1 && guests <= 50 ? guests : null;
+};
+
+const optionalStart = (value) => {
+  if (!value) return null;
+  try {
+    return parseStartDate(value);
+  } catch {
+    return null;
+  }
+};
+
+
+// Active packages. With ?checkIn=YYYY-MM-DD&guests=N each package also gets its total price
+// and whether it is available on that date. ?for=couple|family|friends|solo lists matches first.
 router.get('/', async (req, res) => {
-    try {
-        const packages = await TourPackage.find({ isActive: true })
-            .populate('stayId')
-            .populate('transportationId')
-            .populate('sightseeingIds');
-        res.json(packages);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
+  const packages = await populatePackage(TourPackage.find({ isActive: true }).sort({ createdAt: -1 })).lean();
+  const guests = optionalGuests(req.query.guests);
+  const start = optionalStart(req.query.checkIn);
+  const group = GROUPS.includes(req.query.for) ? req.query.for : null;
+
+  const results = await Promise.all(packages.map(async (pkg) => {
+    const result = { ...pkg, matchesGroup: group ? (pkg.suitableFor || []).includes(group) : true };
+    if (guests) result.totalPrice = pkg.price * guests;
+    if (guests && start) {
+      const plan = await planPackage(pkg, start, guests);
+      result.availability = { available: plan.available, message: plan.message || '' };
     }
-});
+    return result;
+  }));
 
-
-router.get('/admin', auth, async (req, res) => {
-    try {
-
-
-
-
-
-        if (req.user.role !== 'admin') {
-            return res.status(403).json({ message: 'Access denied' });
-        }
-
-        const packages = await TourPackage.find()
-            .populate('stayId')
-            .populate('transportationId')
-            .populate('sightseeingIds')
-            .sort({ createdAt: -1 });
-        res.json(packages);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+  results.sort((a, b) => Number(b.matchesGroup) - Number(a.matchesGroup));
+  res.json(results);
 });
 
 
 router.get('/:id', async (req, res) => {
-    try {
-        const tourPackage = await TourPackage.findById(req.params.id)
-            .populate('stayId')
-            .populate('transportationId')
-            .populate('sightseeingIds');
-
-        if (!tourPackage) {
-            return res.status(404).json({ message: 'Package not found' });
-        }
-        res.json(tourPackage);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Package not found' });
+  const tourPackage = await populatePackage(TourPackage.findOne({ _id: req.params.id, isActive: true }));
+  if (!tourPackage) return res.status(404).json({ message: 'Package not found' });
+  res.json(tourPackage);
 });
 
 
-router.post('/', auth, async (req, res) => {
-    try {
-        if (req.user.role !== 'admin') {
-            return res.status(403).json({ message: 'Access denied' });
-        }
+// Is this package available on a date for N travellers? Used live on the package page.
+router.get('/:id/availability', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Package not found' });
+  const tourPackage = await populatePackage(TourPackage.findOne({ _id: req.params.id, isActive: true }));
+  if (!tourPackage) return res.status(404).json({ message: 'Package not found' });
 
-        const newPackage = new TourPackage(req.body);
-        await newPackage.save();
-        res.status(201).json(newPackage);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+  const guests = parseGuestCount(req.query.guests);
+  const start = parseStartDate(req.query.checkIn);
+  const plan = await planPackage(tourPackage, start, guests);
+  res.json({
+    available: plan.available,
+    message: plan.message || '',
+    checkInDate: plan.checkInDate,
+    checkOutDate: plan.checkOutDate,
+    rooms: plan.rooms,
+    totalPrice: plan.totalPrice
+  });
 });
 
 
-router.put('/:id', auth, async (req, res) => {
-    try {
-        if (req.user.role !== 'admin') {
-            return res.status(403).json({ message: 'Access denied' });
-        }
+// Request a tour package, with or without an account. No online payment: it becomes a
+// request ('booked') that holds the rooms until the team confirms it or the hold time passes.
+// Both sides get an email. Guests give a name and phone; their request holds for at most a day.
+router.post('/:id/book', optionalAuth, ...guestRequestLimits, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Tour Package not found' });
+  const guest = req.user ? null : guestContact(req.body.customer);
+  const guests = parseGuestCount(req.body.numberOfPeople);
+  const start = parseStartDate(req.body.checkInDate);
 
-        const updatedPackage = await TourPackage.findByIdAndUpdate(
-            req.params.id,
-            req.body,
-            { new: true }
-        );
+  const tourPackage = await populatePackage(TourPackage.findOne({ _id: req.params.id, isActive: true }));
+  if (!tourPackage) return res.status(404).json({ message: 'This package is not available right now.' });
 
-        if (!updatedPackage) {
-            return res.status(404).json({ message: 'Package not found' });
-        }
+  const plan = await planPackage(tourPackage, start, guests);
+  if (!plan.available) return res.status(400).json({ message: plan.message });
 
-        res.json(updatedPackage);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
-});
+  const customer = guest || await accountContact(req.user, req.body.phone);
+  const total = tourPackage.price * guests;
+  const costTotal = await tourPackageCost(tourPackage._id, plan, guests);
+  const booking = await Package.create({
+    userId: req.user?._id,
+    customer,
+    source: 'website',
+    ...attributionFrom(req.body.attribution),
+    tourPackageId: tourPackage._id,
+    stayId: tourPackage.stayId._id,
+    transportationId: tourPackage.transportationId?._id,
+    sightseeingIds: tourPackage.sightseeingIds.map((s) => s._id),
+    sightseeingSchedule: plan.schedule,
+    numberOfPeople: guests,
+    numberOfRooms: plan.rooms,
+    numberOfDays: tourPackage.duration.days,
+    checkInDate: plan.checkInDate,
+    checkOutDate: plan.checkOutDate,
+    pricing: {
+      stayTotal: total, // the package price is all-inclusive, so it is recorded against the stay
+      transportationTotal: 0,
+      sightseeingTotal: 0,
+      airportTransfer: 0,
+      grandTotal: total
+    },
+    costTotal: costTotal ?? undefined,
+    specialRequests: cleanSpecialRequests(req.body.specialRequests),
+    status: 'booked',
+    requestExpiresAt: await requestExpiry({ guest: !req.user }),
+    paymentStatus: 'pending'
+  });
 
-
-router.delete('/:id', auth, async (req, res) => {
-    try {
-        if (req.user.role !== 'admin') {
-            return res.status(403).json({ message: 'Access denied' });
-        }
-
-        const deletedPackage = await TourPackage.findByIdAndDelete(req.params.id);
-
-        if (!deletedPackage) {
-            return res.status(404).json({ message: 'Package not found' });
-        }
-
-        res.json({ message: 'Package deleted successfully' });
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
-});
-
-// Book a tour package
-router.post('/:id/book', auth, async (req, res) => {
-    try {
-        const { checkInDate, numberOfPeople } = req.body;
-        const tourPackage = await TourPackage.findById(req.params.id);
-
-        if (!tourPackage) {
-            return res.status(404).json({ message: 'Tour Package not found' });
-        }
-
-        if (!tourPackage.isActive) {
-            return res.status(400).json({ message: 'This package is not currently available' });
-        }
-
-        const grandTotal = tourPackage.price * numberOfPeople;
-
-        // Calculate end date based on duration
-        const checkOutDate = new Date(checkInDate);
-        checkOutDate.setDate(checkOutDate.getDate() + tourPackage.duration.days);
-
-        // Check availability before booking
-        const availResult = await checkAvailability(
-            tourPackage.stayId,
-            tourPackage.transportationId,
-            tourPackage.sightseeingIds,
-            checkInDate,
-            checkOutDate.toISOString().split('T')[0],
-            numberOfPeople
-        );
-
-        if (!availResult.available) {
-            return res.status(400).json({ message: availResult.message });
-        }
-
-        const newBooking = new Package({
-            userId: req.user._id,
-            tourPackageId: tourPackage._id,
-            stayId: tourPackage.stayId, // Assumes stayId is present. If optional in TourPackage, need check.
-            transportationId: tourPackage.transportationId,
-            sightseeingIds: tourPackage.sightseeingIds,
-            numberOfPeople,
-            numberOfDays: tourPackage.duration.days,
-            checkInDate,
-            checkOutDate,
-            pricing: {
-                stayTotal: grandTotal, // Assigning full price here to satisfy schema
-                transportationTotal: 0,
-                sightseeingTotal: 0,
-                grandTotal: grandTotal
-            },
-            status: 'booked', // Or 'draft' depending on flow. 'booked' seems appropriate for "Book Now".
-            paymentStatus: 'pending'
-        });
-
-        // Handle case where stayId might be missing in TourPackage but required in Package
-        if (!newBooking.stayId) {
-            // If TourPackage doesn't have a stay, we can't create a Package easily given the schema.
-            // We'll search for a placeholder Stay or error. 
-            // EDIT: For now, assuming data integrity or we'll fail. 
-            // Actually, let's just fail if stayId is missing as Package requires it.
-            return res.status(400).json({ message: 'This tour package is invalid (missing accommodation).' });
-        }
-
-        await newBooking.save();
-
-        res.status(201).json(newBooking);
-
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+  await sendBookingRequestEmails(booking._id);
+  const saved = forCustomer(booking);
+  res.status(201).json({ ...saved, tourPackageId: { _id: tourPackage._id, title: tourPackage.title, duration: tourPackage.duration, image: tourPackage.image } });
 });
 
 module.exports = router;

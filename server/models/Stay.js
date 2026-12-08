@@ -16,6 +16,12 @@ const staySchema = new mongoose.Schema({
     required: true,
     min: 0
   },
+  // What the owner/operator charges us per room per night. Only admins see it (select: false).
+  costPerNight: {
+    type: Number,
+    min: 0,
+    select: false
+  },
   maxOccupancy: {
     type: Number,
     required: true,

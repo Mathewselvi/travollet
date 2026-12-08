@@ -1,217 +1,114 @@
-import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { useContent } from '../context/ContentContext';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/hooks';
+import AuthLayout, { AuthButton, AuthError, AuthField, AuthFooter, AuthHeading } from '../components/AuthLayout';
 import GoogleLoginButton from '../components/GoogleLoginButton';
+import { returnPath } from '../utils/authRedirect';
+import { isValidPhone, PHONE_HINT } from '../utils/contact';
+import { toast } from '../utils/toast';
+import usePageMeta from '../utils/usePageMeta';
+
+const MIN_PASSWORD = 8;
 
 const RegisterPage = () => {
-  const { content } = useContent();
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    password: '',
-    confirmPassword: ''
-  });
+  usePageMeta('Create an account');
+  const { register, isAuthenticated, user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  // Coming from a request sent without an account: start with the email they gave.
+  const [form, setForm] = useState(() => ({
+    name: '', email: typeof location.state?.email === 'string' ? location.state.email : '', phone: '', password: '', confirmPassword: ''
+  }));
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const { register, loading, isAuthenticated, user } = useAuth();
-  const navigate = useNavigate();
-
   useEffect(() => {
-    if (isAuthenticated) {
-      if (user?.role === 'admin') {
-        navigate('/admin');
-      } else {
+    if (isAuthenticated) navigate(returnPath(location, user), { replace: true });
+  }, [isAuthenticated, user, navigate, location]);
 
-        navigate('/');
-      }
-    }
-  }, [isAuthenticated, user, navigate]);
+  const update = (event) => setForm((prev) => ({ ...prev, [event.target.name]: event.target.value }));
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value
-    });
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const submit = async (event) => {
+    event.preventDefault();
     setError('');
+    if (!isValidPhone(form.phone)) return setError(`Please enter a valid phone number: ${PHONE_HINT}.`);
+    if (form.password.length < MIN_PASSWORD) return setError(`Password must be at least ${MIN_PASSWORD} characters.`);
+    if (form.password !== form.confirmPassword) return setError('Passwords do not match.');
 
-    if (formData.password !== formData.confirmPassword) {
-      setError('Passwords do not match');
-      return;
-    }
-
-    if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters long');
-      return;
-    }
-
-    const { confirmPassword: _, ...registerData } = formData;
-    const result = await register(registerData);
-    if (!result.success) {
-      setError(result.error);
-    } else {
-
-      navigate('/');
-    }
+    setSubmitting(true);
+    const { confirmPassword: _unused, ...data } = form;
+    const result = await register(data);
+    setSubmitting(false);
+    if (result.success) toast.success('Account created! We sent you an email to confirm your address.');
+    else setError(result.error);
+    return undefined;
   };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-xl font-light tracking-widest">CREATING ACCOUNT...</div>
-      </div>
-    );
-  }
 
   return (
-    <div className="min-h-screen flex">
-      { }
-      <div className="hidden lg:block w-1/2 relative bg-black">
-        <img
-          src={content.register_hero_bg || "https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?ixlib=rb-4.0.3&auto=format&fit=crop&w=1500&q=80"}
-          alt="Luxury Resort"
-          className="absolute inset-0 w-full h-full object-cover opacity-80"
+    <AuthLayout
+      imageKey="register_hero_bg"
+      fallbackImage="https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?auto=format&fit=crop&w=1500&q=80"
+      variant="bottom"
+      heading={<>Start Your <br />Journey</>}
+      text="Join our exclusive community of travelers and unlock a world of premium experiences."
+    >
+      <AuthHeading title="Create Account" subtitle="Sign up to get started with Travollet" />
+      <AuthError>{error}</AuthError>
+      <GoogleLoginButton text="signup_with" divider="Or register with email" />
+
+      <form onSubmit={submit} className="space-y-5">
+        <AuthField tight id="name" label="Full Name" name="name" value={form.name} onChange={update} autoComplete="name" maxLength={80} required />
+        <AuthField tight id="email" label="Email Address" type="email" name="email" value={form.email} onChange={update} autoComplete="email" required />
+        <AuthField
+          tight
+          id="phone"
+          label="Phone Number"
+          type="tel"
+          name="phone"
+          value={form.phone}
+          onChange={update}
+          autoComplete="tel"
+          placeholder="98470 12345"
+          hint={`For WhatsApp updates on your bookings. ${PHONE_HINT}.`}
+          required
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 flex flex-col justify-end p-16 text-white">
-          <h2 className="text-5xl font-bold font-serif mb-6 leading-tight">Start Your <br />Journey</h2>
-          <p className="text-xl font-light tracking-wider max-w-md opacity-90">
-            Join our exclusive community of travelers and unlock a world of premium experiences.
-          </p>
-        </div>
-      </div>
+        <AuthField
+          tight
+          id="password"
+          label="Password"
+          type="password"
+          name="password"
+          value={form.password}
+          onChange={update}
+          autoComplete="new-password"
+          minLength={MIN_PASSWORD}
+          hint={`At least ${MIN_PASSWORD} characters.`}
+          required
+        />
+        <AuthField
+          tight
+          id="confirmPassword"
+          label="Confirm Password"
+          type="password"
+          name="confirmPassword"
+          value={form.confirmPassword}
+          onChange={update}
+          autoComplete="new-password"
+          minLength={MIN_PASSWORD}
+          required
+        />
+        <p className="text-xs text-gray-500">
+          By creating an account you agree to our <Link to="/terms" className="underline hover:text-black">terms</Link> and{' '}
+          <Link to="/privacy" className="underline hover:text-black">privacy policy</Link>.
+        </p>
+        <AuthButton disabled={submitting}>{submitting ? 'Creating Account...' : 'Create Account'}</AuthButton>
+      </form>
 
-      { }
-      <div className="w-full lg:w-1/2 flex items-center justify-center p-8 bg-white overflow-y-auto">
-        <div className="max-w-md w-full pt-10 pb-10">
-          <div className="mb-10">
-            <h1 className="text-3xl font-bold text-black mb-2 font-serif">Create Account</h1>
-            <p className="text-gray-500">Sign up to get started with Travollet</p>
-          </div>
-
-          {error && (
-            <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-600 rounded-lg text-sm">
-              {error}
-            </div>
-          )}
-
-          <div className="mb-8">
-            <GoogleLoginButton text="Sign up with Google" />
-          </div>
-
-          <div className="relative mb-8">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-gray-300"></div>
-            </div>
-            <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-white text-gray-500">Or register with email</span>
-            </div>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-5" autoComplete="off">
-            <div>
-              <label htmlFor="name" className="block text-sm font-medium text-gray-700 mb-1">
-                Full Name
-              </label>
-              <input
-                type="text"
-                id="name"
-                name="name"
-                value={formData.name}
-                onChange={handleChange}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black"
-                required
-                autoComplete="off"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="email" className="block text-sm font-medium text-gray-700 mb-1">
-                Email Address
-              </label>
-              <input
-                type="email"
-                id="email"
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black"
-                required
-                autoComplete="new-email"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="phone" className="block text-sm font-medium text-gray-700 mb-1">
-                Phone Number
-              </label>
-              <input
-                type="tel"
-                id="phone"
-                name="phone"
-                value={formData.phone}
-                onChange={handleChange}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black"
-                required
-                autoComplete="off"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
-                Password
-              </label>
-              <input
-                type="password"
-                id="password"
-                name="password"
-                value={formData.password}
-                onChange={handleChange}
-                minLength="6"
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black"
-                required
-                autoComplete="new-password"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="confirmPassword" className="block text-sm font-medium text-gray-700 mb-1">
-                Confirm Password
-              </label>
-              <input
-                type="password"
-                id="confirmPassword"
-                name="confirmPassword"
-                value={formData.confirmPassword}
-                onChange={handleChange}
-                minLength="6"
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black"
-                required
-                autoComplete="new-password"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full btn-unified text-center justify-center hover:shadow-xl mt-4"
-            >
-              Create Account
-            </button>
-          </form>
-
-          <p className="mt-8 text-center text-sm text-gray-600">
-            Already have an account?{' '}
-            <Link to="/login" className="font-semibold text-black hover:underline">
-              Login here
-            </Link>
-          </p>
-        </div>
-      </div>
-    </div>
+      <AuthFooter>
+        Already have an account?{' '}
+        <Link to="/login" state={location.state} className="font-semibold text-black hover:underline">Login here</Link>
+      </AuthFooter>
+    </AuthLayout>
   );
 };
 

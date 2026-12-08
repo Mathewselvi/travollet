@@ -1,522 +1,708 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { adminAuth } = require('../middleware/auth');
 const Stay = require('../models/Stay');
 const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
-const Package = require('../models/Package');
-const TourPackage = require('../models/TourPackage');
-const { sendEmail } = require('../utils/emailService');
-const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-
+const Destination = require('../models/Destination');
 const AirportTransfer = require('../models/AirportTransfer');
+const TourPackage = require('../models/TourPackage');
+const Package = require('../models/Package');
+const User = require('../models/User');
+const Settings = require('../models/Settings');
+const Enquiry = require('../models/Enquiry');
+const Subscriber = require('../models/Subscriber');
+const Message = require('../models/Message');
+const { cloudinary, UPLOAD_FOLDER, ALLOWED_FORMATS } = require('../config/cloudinary');
+const {
+  checkAvailability, scheduleOf, dayNumber, dayToDate, DAY_MS, expiredRequestFilter
+} = require('../utils/availability');
+const {
+  calculateTripPricing, parseGuestCount, parseStartDate, BookingInputError
+} = require('../utils/pricing');
+const { planPackage } = require('../utils/packagePlan');
+const {
+  sendBookingConfirmedEmail, sendBookingCancelledEmail, sendTripCompletedEmail, sendRefundEmail
+} = require('../utils/bookingEmails');
+const { normalisePhone } = require('../utils/phone');
+const { getSettings, clearSettingsCache } = require('../utils/settings');
+const { channelFrom, CHANNELS } = require('../utils/attribution');
+const { requestExpiry, tourPackageCost, EMAIL_PATTERN } = require('../utils/bookingRequest');
+const { emailStatus, deliverEmail } = require('../utils/emailService');
+const { emailLayout, escapeHtml } = require('../utils/emailTemplates');
+const { adminEmails, googleClientId } = require('../utils/authConfig');
+const { getClientUrl } = require('../utils/clientUrl');
+const { rateLimit } = require('../utils/rateLimit');
 
 const router = express.Router();
+router.use(adminAuth);
 
-const { storage } = require('../config/cloudinary');
+const isId = (value) => mongoose.isValidObjectId(String(value || ''));
+const notFound = (res, label) => res.status(404).json({ message: `${label} not found` });
 
-const upload = multer({ storage: storage });
+// ---------------------------------------------------------------------------------------
+// Catalog CRUD. Each resource lists the fields an admin may set; anything else in the
+// request is ignored. Items still used by bookings or packages are hidden, not deleted,
+// so old bookings never lose their stay/vehicle/activity.
+// ---------------------------------------------------------------------------------------
 
+const pick = (body, fields, refFields = []) => {
+  const data = {};
+  for (const field of fields) {
+    if (!(field in body)) continue;
+    let value = body[field];
+    if (refFields.includes(field) && (value === '' || value === undefined)) value = null;
+    data[field] = value;
+  }
+  return data;
+};
 
+const RESOURCES = [
+  {
+    path: 'stays',
+    Model: Stay,
+    label: 'Stay',
+    sort: { createdAt: -1 },
+    select: '+costPerNight',
+    fields: ['name', 'category', 'pricePerNight', 'costPerNight', 'maxOccupancy', 'amenities', 'images', 'location', 'description', 'isActive', 'totalRooms', 'unavailableDates'],
+    inUse: (id) => Package.exists({ stayId: id }).then((p) => p || TourPackage.exists({ stayId: id }))
+  },
+  {
+    path: 'transportation',
+    Model: Transportation,
+    label: 'Vehicle',
+    sort: { createdAt: -1 },
+    select: '+costPerDay',
+    fields: ['type', 'name', 'pricePerDay', 'costPerDay', 'description', 'features', 'images', 'isActive', 'totalQuantity', 'unavailableDates'],
+    inUse: (id) => Package.exists({ transportationId: id }).then((p) => p || TourPackage.exists({ transportationId: id }))
+  },
+  {
+    path: 'sightseeing',
+    Model: Sightseeing,
+    label: 'Experience',
+    sort: { createdAt: -1 },
+    select: '+costPerPerson',
+    fields: ['name', 'pricePerPerson', 'costPerPerson', 'duration', 'description', 'location', 'images', 'highlights', 'included', 'isActive', 'maxSlotsPerDay', 'unavailableDates'],
+    inUse: (id) => Package.exists({ $or: [{ sightseeingIds: id }, { 'sightseeingSchedule.sightseeing': id }] })
+      .then((p) => p || TourPackage.exists({ sightseeingIds: id }))
+  },
+  {
+    path: 'destinations',
+    Model: Destination,
+    label: 'Destination',
+    sort: { createdAt: -1 },
+    fields: ['name', 'description', 'location', 'type', 'images', 'bestTimeToVisit', 'isActive'],
+    inUse: async () => null
+  },
+  {
+    path: 'airport-transfers',
+    Model: AirportTransfer,
+    label: 'Pickup vehicle',
+    sort: { price: 1 },
+    // Bookings keep their own copy of the vehicle and price, so these can always be deleted.
+    select: '+cost',
+    fields: ['vehicleType', 'price', 'cost', 'description', 'maxPassengers', 'isActive', 'images'],
+    inUse: async () => null
+  },
+  {
+    path: 'tour-packages',
+    Model: TourPackage,
+    label: 'Package',
+    sort: { createdAt: -1 },
+    populate: [{ path: 'stayId', select: 'name' }, { path: 'transportationId', select: 'name' }, { path: 'sightseeingIds', select: 'name' }],
+    select: '+costPerPerson',
+    fields: ['title', 'description', 'price', 'costPerPerson', 'image', 'stayId', 'transportationId', 'sightseeingIds', 'destinations', 'duration', 'itinerary', 'inclusions', 'exclusions', 'suitableFor', 'isActive'],
+    refFields: ['stayId', 'transportationId'],
+    inUse: (id) => Package.exists({ tourPackageId: id })
+  }
+];
 
-// Generic Upload Route (Does NOT add to Gallery)
-router.post('/upload', adminAuth, upload.array('images', 20), (req, res) => {
-  try {
-    if (!req.files || req.files.length === 0) {
-      return res.status(400).json({ message: 'No files uploaded' });
+for (const resource of RESOURCES) {
+  const { path, Model, label, fields, refFields, populate, sort, inUse, select = '' } = resource;
+
+  router.get(`/${path}`, async (req, res) => {
+    let query = Model.find().select(select).sort(sort);
+    if (populate) query = query.populate(populate);
+    res.json(await query);
+  });
+
+  router.get(`/${path}/:id`, async (req, res) => {
+    if (!isId(req.params.id)) return notFound(res, label);
+    const doc = await Model.findById(req.params.id).select(select);
+    if (!doc) return notFound(res, label);
+    res.json(doc);
+  });
+
+  router.post(`/${path}`, async (req, res) => {
+    const doc = await Model.create(pick(req.body, fields, refFields));
+    res.status(201).json({ message: `${label} added`, item: doc });
+  });
+
+  router.put(`/${path}/:id`, async (req, res) => {
+    if (!isId(req.params.id)) return notFound(res, label);
+    const doc = await Model.findByIdAndUpdate(req.params.id, pick(req.body, fields, refFields), { returnDocument: 'after', runValidators: true }).select(select);
+    if (!doc) return notFound(res, label);
+    res.json({ message: `${label} updated`, item: doc });
+  });
+
+  router.delete(`/${path}/:id`, async (req, res) => {
+    if (!isId(req.params.id)) return notFound(res, label);
+    const doc = await Model.findById(req.params.id);
+    if (!doc) return notFound(res, label);
+
+    if (await inUse(doc._id)) {
+      doc.isActive = false;
+      await doc.save();
+      return res.json({
+        softDeleted: true,
+        message: `${label} is used by existing bookings or packages, so it was hidden from the website instead of deleted.`
+      });
     }
+    await doc.deleteOne();
+    res.json({ message: `${label} deleted` });
+  });
+}
 
-    // Map files to the structure expected by the frontend
-    const images = req.files.map(file => ({
-      imageUrl: file.path
-    }));
-
-    res.status(201).json({
-      message: 'Files uploaded successfully',
-      images: images
-    });
-  } catch (error) {
-    console.error('Upload Error:', error);
-    res.status(500).json({ message: 'Server error during upload', error: error.message });
+// ---------------------------------------------------------------------------------------
+// Image uploads go straight from the admin's browser to Cloudinary with this signature.
+// ---------------------------------------------------------------------------------------
+router.get('/upload-signature', (req, res) => {
+  const { CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET } = process.env;
+  if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
+    return res.status(503).json({ message: 'Image uploads are not set up: add the CLOUDINARY_* settings on the server.' });
   }
-});
-router.get('/stays', adminAuth, async (req, res) => {
-  try {
-    const stays = await Stay.find().sort({ createdAt: -1 });
-    res.json(stays);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const params = { timestamp: Math.round(Date.now() / 1000), folder: UPLOAD_FOLDER, allowed_formats: ALLOWED_FORMATS };
+  const signature = cloudinary.utils.api_sign_request(params, CLOUDINARY_API_SECRET);
+  res.json({ ...params, signature, apiKey: CLOUDINARY_API_KEY, cloudName: CLOUDINARY_CLOUD_NAME });
 });
 
+// ---------------------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------------------
+const sumTotal = (match) => Package.aggregate([
+  { $match: match },
+  { $group: { _id: null, total: { $sum: '$pricing.grandTotal' }, count: { $sum: 1 } } }
+]).then((rows) => rows[0] || { total: 0, count: 0 });
 
-router.post('/stays', adminAuth, async (req, res) => {
-  try {
-    const stay = new Stay(req.body);
-    await stay.save();
-    res.status(201).json({ message: 'Stay added successfully', stay });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
+const CONFIRMED = ['confirmed', 'completed'];
+const hasCost = { $isNumber: '$costTotal' };
+const profitOf = { $subtract: ['$pricing.grandTotal', '$costTotal'] };
 
-
-router.put('/stays/:id', adminAuth, async (req, res) => {
-  try {
-    const stay = await Stay.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!stay) {
-      return res.status(404).json({ message: 'Stay not found' });
+// Money received this month and what we kept after paying the stays, drivers and operators.
+// Bookings without a cost are counted separately so the profit is never a guess.
+const profitThisMonth = (monthStart) => Package.aggregate([
+  { $match: { paymentStatus: 'paid', paidAt: { $gte: monthStart } } },
+  {
+    $group: {
+      _id: null,
+      profit: { $sum: { $cond: [hasCost, profitOf, 0] } },
+      missingCost: { $sum: { $cond: [hasCost, 0, 1] } }
     }
-    res.json({ message: 'Stay updated successfully', stay });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
   }
-});
+]).then((rows) => rows[0] || { profit: 0, missingCost: 0 });
 
-
-router.delete('/stays/:id', adminAuth, async (req, res) => {
-  try {
-    const stay = await Stay.findByIdAndDelete(req.params.id);
-    if (!stay) {
-      return res.status(404).json({ message: 'Stay not found' });
+// Requests this month per channel (Meta ads, Instagram, Google…): how many came, how many
+// were confirmed, their value and profit.
+const sourcesThisMonth = (monthStart) => Package.aggregate([
+  { $match: { status: { $ne: 'draft' }, createdAt: { $gte: monthStart } } },
+  {
+    $group: {
+      _id: { $ifNull: ['$channel', 'direct'] },
+      requests: { $sum: 1 },
+      confirmed: { $sum: { $cond: [{ $in: ['$status', CONFIRMED] }, 1, 0] } },
+      value: { $sum: { $cond: [{ $in: ['$status', CONFIRMED] }, '$pricing.grandTotal', 0] } },
+      profit: { $sum: { $cond: [{ $and: [{ $in: ['$status', CONFIRMED] }, hasCost] }, profitOf, 0] } },
+      missingCost: { $sum: { $cond: [{ $and: [{ $in: ['$status', CONFIRMED] }, { $not: [hasCost] }] }, 1, 0] } }
     }
-    res.json({ message: 'Stay deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
+  },
+  { $sort: { requests: -1, value: -1 } }
+]).then((rows) => rows.map(({ _id, ...row }) => ({ channel: _id, ...row })));
 
+router.get('/dashboard', async (req, res) => {
+  const now = new Date();
+  const today = dayToDate(dayNumber(now));
+  const weekAhead = new Date(today.getTime() + 7 * DAY_MS);
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
-
-
-router.get('/transportation', adminAuth, async (req, res) => {
-  try {
-    const transportation = await Transportation.find().sort({ createdAt: -1 });
-    res.json(transportation);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.post('/transportation', adminAuth, async (req, res) => {
-  try {
-    const transportation = new Transportation(req.body);
-    await transportation.save();
-    res.status(201).json({ message: 'Transportation added successfully', transportation });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.put('/transportation/:id', adminAuth, async (req, res) => {
-  try {
-    const transportation = await Transportation.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!transportation) {
-      return res.status(404).json({ message: 'Transportation not found' });
-    }
-    res.json({ message: 'Transportation updated successfully', transportation });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.delete('/transportation/:id', adminAuth, async (req, res) => {
-  try {
-    const transportation = await Transportation.findByIdAndDelete(req.params.id);
-    if (!transportation) {
-      return res.status(404).json({ message: 'Transportation not found' });
-    }
-    res.json({ message: 'Transportation deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-
-
-router.get('/sightseeing', adminAuth, async (req, res) => {
-  try {
-    const sightseeing = await Sightseeing.find().sort({ createdAt: -1 });
-    res.json(sightseeing);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.post('/sightseeing', adminAuth, async (req, res) => {
-  try {
-    const sightseeing = new Sightseeing(req.body);
-    await sightseeing.save();
-    res.status(201).json({ message: 'Sightseeing added successfully', sightseeing });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.put('/sightseeing/:id', adminAuth, async (req, res) => {
-  try {
-    const sightseeing = await Sightseeing.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!sightseeing) {
-      return res.status(404).json({ message: 'Sightseeing not found' });
-    }
-    res.json({ message: 'Sightseeing updated successfully', sightseeing });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.delete('/sightseeing/:id', adminAuth, async (req, res) => {
-  try {
-    const sightseeing = await Sightseeing.findByIdAndDelete(req.params.id);
-    if (!sightseeing) {
-      return res.status(404).json({ message: 'Sightseeing not found' });
-    }
-    res.json({ message: 'Sightseeing deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-
-
-router.get('/destinations', adminAuth, async (req, res) => {
-  try {
-    const destinations = await require('../models/Destination').find().sort({ createdAt: -1 });
-    res.json(destinations);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.post('/destinations', adminAuth, async (req, res) => {
-  try {
-    const Destination = require('../models/Destination');
-    const destination = new Destination(req.body);
-    await destination.save();
-    res.status(201).json({ message: 'Destination added successfully', destination });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.put('/destinations/:id', adminAuth, async (req, res) => {
-  try {
-    const Destination = require('../models/Destination');
-    const destination = await Destination.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!destination) {
-      return res.status(404).json({ message: 'Destination not found' });
-    }
-    res.json({ message: 'Destination updated successfully', destination });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.delete('/destinations/:id', adminAuth, async (req, res) => {
-  try {
-    const Destination = require('../models/Destination');
-    const destination = await Destination.findByIdAndDelete(req.params.id);
-    if (!destination) {
-      return res.status(404).json({ message: 'Destination not found' });
-    }
-    res.json({ message: 'Destination deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.get('/tour-packages', adminAuth, async (req, res) => {
-  try {
-    const tourPackages = await TourPackage.find()
-      .populate('stayId', 'name')
-      .populate('transportationId', 'name')
-      .populate('sightseeingIds', 'name')
-      .sort({ createdAt: -1 });
-    res.json(tourPackages);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.post('/tour-packages', adminAuth, async (req, res) => {
-  try {
-    const tourPackage = new TourPackage(req.body);
-    await tourPackage.save();
-    res.status(201).json({ message: 'Tour Package added successfully', tourPackage });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.put('/tour-packages/:id', adminAuth, async (req, res) => {
-  try {
-    const tourPackage = await TourPackage.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!tourPackage) {
-      return res.status(404).json({ message: 'Tour Package not found' });
-    }
-    res.json({ message: 'Tour Package updated successfully', tourPackage });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.delete('/tour-packages/:id', adminAuth, async (req, res) => {
-  try {
-    const tourPackage = await TourPackage.findByIdAndDelete(req.params.id);
-    if (!tourPackage) {
-      return res.status(404).json({ message: 'Tour Package not found' });
-    }
-    res.json({ message: 'Tour Package deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-
-
-router.get('/dashboard', adminAuth, async (req, res) => {
-  try {
-    const stats = {
-      totalStays: await Stay.countDocuments({ isActive: true }),
-      totalTransportation: await Transportation.countDocuments({ isActive: true }),
-      totalSightseeing: await Sightseeing.countDocuments({ isActive: true }),
-      totalSightseeing: await Sightseeing.countDocuments({ isActive: true }),
-      totalBookings: await Package.countDocuments(),
-      totalTourPackages: await TourPackage.countDocuments({ isActive: true }),
-      bookedPackages: await Package.countDocuments({ status: 'booked' }),
-      recentPackages: await Package.find()
-        .populate('userId', 'name email')
-        .populate('tourPackageId', 'title')
-        .populate('stayId', 'name category')
-        .sort({ createdAt: -1 })
-        .limit(10)
-    };
-    res.json(stats);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
-
-
-router.get('/packages', adminAuth, async (req, res) => {
-  try {
-    const packages = await Package.find()
-      .populate('userId', 'name email phone')
+  const [
+    pendingRequests, expiredRequests, upcomingConfirmed, arrivalsThisWeek, unpaid, paidThisMonth,
+    newEnquiries, unreadMessages, recentPackages, settings, totalStays, totalTransportation,
+    totalSightseeing, totalTourPackages, profit, sources
+  ] = await Promise.all([
+    Package.countDocuments({ status: 'booked', requestExpiresAt: { $gt: now } }),
+    // Only expired requests the team can still act on: the trip hasn't started yet.
+    Package.countDocuments({ ...expiredRequestFilter(now), checkInDate: { $gte: today } }),
+    Package.countDocuments({ status: 'confirmed', checkInDate: { $gte: today } }),
+    Package.countDocuments({ status: 'confirmed', checkInDate: { $gte: today, $lt: weekAhead } }),
+    sumTotal({ status: { $in: ['confirmed', 'completed'] }, paymentStatus: 'pending' }),
+    sumTotal({ paymentStatus: 'paid', paidAt: { $gte: monthStart } }),
+    Enquiry.countDocuments({ status: 'new' }),
+    Message.countDocuments({ isAdmin: false, isRead: false }),
+    Package.find({ status: { $ne: 'draft' } })
+      .populate('userId', 'name email')
       .populate('tourPackageId', 'title')
-      .populate('stayId', 'name category pricePerNight')
-      .populate('transportationId', 'name type pricePerDay')
-      .populate('sightseeingIds', 'name pricePerPerson')
-      .sort({ createdAt: -1 });
-    res.json(packages);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+      .populate('stayId', 'name category')
+      .populate('transportationId', 'name')
+      .populate('sightseeingSchedule.sightseeing', 'name')
+      .populate('sightseeingIds', 'name')
+      .sort({ createdAt: -1 })
+      .limit(8),
+    getSettings(),
+    Stay.countDocuments({ isActive: true }),
+    Transportation.countDocuments({ isActive: true }),
+    Sightseeing.countDocuments({ isActive: true }),
+    TourPackage.countDocuments({ isActive: true }),
+    profitThisMonth(monthStart),
+    sourcesThisMonth(monthStart)
+  ]);
+
+  res.json({
+    pendingRequests,
+    expiredRequests,
+    upcomingConfirmed,
+    arrivalsThisWeek,
+    unpaidAmount: unpaid.total,
+    unpaidCount: unpaid.count,
+    paidThisMonth: paidThisMonth.total,
+    profitThisMonth: profit.profit,
+    paidMissingCost: profit.missingCost,
+    sourcesThisMonth: sources,
+    newEnquiries,
+    unreadMessages,
+    recentPackages,
+    settingsComplete: Boolean(settings.phone && settings.whatsappNumber && settings.email),
+    // Booking requests reach the team only by email.
+    emailReady: emailStatus().configured && adminEmails().length > 0,
+    totalStays,
+    totalTransportation,
+    totalSightseeing,
+    totalTourPackages
+  });
 });
 
+// ---------------------------------------------------------------------------------------
+// Bookings
+// ---------------------------------------------------------------------------------------
+const BOOKING_POPULATE = [
+  { path: 'userId', select: 'name email phone' },
+  { path: 'tourPackageId', select: 'title duration' },
+  { path: 'stayId', select: 'name category pricePerNight location' },
+  { path: 'transportationId', select: 'name type pricePerDay' },
+  { path: 'sightseeingIds', select: 'name pricePerPerson' },
+  { path: 'sightseeingSchedule.sightseeing', select: 'name' }
+];
 
-router.put('/packages/:id/status', adminAuth, async (req, res) => {
-  try {
-    const { status } = req.body;
-    const package = await Package.findByIdAndUpdate(
-      req.params.id,
-      { status },
-      { new: true }
-    ).populate('userId', 'name email').populate('tourPackageId', 'title').populate('stayId', 'name');
+const TRANSITIONS = {
+  draft: ['cancelled'],
+  booked: ['confirmed', 'cancelled'],
+  confirmed: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: []
+};
 
-    if (!package) {
-      return res.status(404).json({ message: 'Package not found' });
-    }
-
-    // Send confirmation email if status is changed to 'confirmed'
-    if (status === 'confirmed' && package.userId && package.userId.email) {
-      try {
-        const checkIn = new Date(package.checkInDate).toLocaleDateString();
-        const checkOut = new Date(package.checkOutDate).toLocaleDateString();
-        const packageName = package.tourPackageId ? package.tourPackageId.title : package.stayId.name;
-
-        const userHtml = `
-          <h1>Booking Confirmed!</h1>
-          <p>Dear ${package.userId.name},</p>
-          <p>Great news! Your booking for <strong>${packageName}</strong> has been <strong>CONFIRMED</strong>.</p>
-          <p><strong>Dates:</strong> ${checkIn} - ${checkOut}</p>
-          <p><strong>Total Paid:</strong> ₹${package.pricing.grandTotal.toLocaleString()}</p>
-          <p>We look forward to hosting you!</p>
-          <p>Booking ID: ${package._id}</p>
-        `;
-
-        await sendEmail(package.userId.email, 'Booking Confirmed - Travollet', userHtml);
-        console.log(`[EMAIL] Confirmation email sent to ${package.userId.email}`);
-      } catch (emailError) {
-        console.error('[EMAIL] Failed to send confirmation email:', emailError);
-      }
-    }
-
-    // Send cancellation email if status is changed to 'cancelled'
-    if (status === 'cancelled' && package.userId && package.userId.email) {
-      try {
-        const checkIn = new Date(package.checkInDate).toLocaleDateString();
-        const checkOut = new Date(package.checkOutDate).toLocaleDateString();
-        const packageName = package.tourPackageId ? package.tourPackageId.title : package.stayId.name;
-
-        const userHtml = `
-          <h1>Booking Cancelled</h1>
-          <p>Dear ${package.userId.name},</p>
-          <p>We regret to inform you that your booking for <strong>${packageName}</strong> (Booking ID: ${package._id}) has been <strong>CANCELLED</strong>.</p>
-          <p><strong>Original Dates:</strong> ${checkIn} - ${checkOut}</p>
-          <p>If you have any questions or believe this is an error, please contact our support team immediately.</p>
-          <p>Any processed payments will be refunded according to our refund policy.</p>
-        `;
-
-        await sendEmail(package.userId.email, 'Booking Cancelled - Travollet', userHtml);
-        console.log(`[EMAIL] Cancellation email sent to ${package.userId.email}`);
-      } catch (emailError) {
-        console.error('[EMAIL] Failed to send cancellation email:', emailError);
-      }
-    }
-
-    res.json({ message: 'Package status updated successfully', package });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+const loadBookingOr404 = async (req, res) => {
+  if (!isId(req.params.id)) {
+    notFound(res, 'Booking');
+    return null;
   }
+  const booking = await Package.findById(req.params.id).select('+costTotal');
+  if (!booking) notFound(res, 'Booking');
+  return booking;
+};
+
+const recheck = (booking) => checkAvailability({
+  stayId: booking.stayId,
+  numberOfRooms: booking.numberOfRooms || 1,
+  transportationId: booking.transportationId,
+  vehicleCount: booking.vehicleCount || 1,
+  schedule: scheduleOf(booking),
+  checkInDate: booking.checkInDate,
+  checkOutDate: booking.checkOutDate,
+  numberOfPeople: booking.numberOfPeople,
+  excludePackageId: booking._id
 });
 
-
-router.delete('/packages/:id', adminAuth, async (req, res) => {
-  try {
-    const package = await Package.findByIdAndDelete(req.params.id);
-    if (!package) {
-      return res.status(404).json({ message: 'Package not found' });
-    }
-    res.json({ message: 'Package deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+router.get('/packages', async (req, res) => {
+  const packages = await Package.find({ status: { $ne: 'draft' } })
+    .select('+costTotal')
+    .populate(BOOKING_POPULATE)
+    .sort({ createdAt: -1 });
+  res.json(packages);
 });
 
-
-router.put('/packages/:id/early-checkout', adminAuth, async (req, res) => {
-  try {
-    const { checkOutDate } = req.body;
-
-
-    const package = await Package.findByIdAndUpdate(
-      req.params.id,
-      {
-        checkOutDate: new Date(checkOutDate),
-        status: 'completed'
-      },
-      { new: true }
-    ).populate('userId', 'name email');
-
-    if (!package) {
-      return res.status(404).json({ message: 'Package not found' });
-    }
-
-    res.json({ message: 'Early checkout processed successfully', package });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+router.get('/packages/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Booking');
+  const booking = await Package.findById(req.params.id).select('+costTotal').populate(BOOKING_POPULATE);
+  if (!booking) return notFound(res, 'Booking');
+  res.json(booking);
 });
 
-router.put('/packages/:id/refund', adminAuth, async (req, res) => {
-  try {
-    const package = await Package.findById(req.params.id).populate('userId', 'name email');
+// Confirm / cancel / complete. Confirming checks the rooms are still free unless `force` is sent.
+router.put('/packages/:id/status', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  const { status, force } = req.body;
 
-    if (!package) {
-      return res.status(404).json({ message: 'Package not found' });
-    }
-
-    if (package.paymentStatus === 'refunded') {
-      return res.status(400).json({ message: 'Package is already refunded' });
-    }
-
-    package.paymentStatus = 'refunded';
-    await package.save();
-
-    // Send refund email
-    if (package.userId && package.userId.email) {
-      try {
-        const userHtml = `
-          <h1>Refund Processed</h1>
-          <p>Dear ${package.userId.name},</p>
-          <p>A refund has been processed for your booking (ID: ${package._id}).</p>
-          <p><strong>Amount Refunded:</strong> ₹${package.pricing.grandTotal.toLocaleString()}</p>
-          <p>The amount should reflect in your original payment method within 5-7 business days.</p>
-          <p>If you have any questions, please contact our support.</p>
-        `;
-
-        await sendEmail(package.userId.email, 'Refund Processed - Travollet', userHtml);
-        console.log(`[EMAIL] Refund email sent to ${package.userId.email}`);
-      } catch (emailError) {
-        console.error('[EMAIL] Failed to send refund email:', emailError);
-      }
-    }
-
-    res.json({ message: 'Refund processed successfully', package });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+  if (!TRANSITIONS[booking.status]?.includes(status)) {
+    return res.status(400).json({ message: `A "${booking.status}" booking can't be changed to "${status}".` });
   }
+
+  if (status === 'confirmed' && !force) {
+    const availability = await recheck(booking);
+    if (!availability.available) {
+      return res.status(409).json({ message: availability.message, canForce: true });
+    }
+  }
+
+  booking.status = status;
+  if (status === 'confirmed') booking.requestExpiresAt = undefined;
+  if (status === 'cancelled') {
+    booking.cancelledBy = 'admin';
+    booking.cancelledAt = new Date();
+  }
+  await booking.save();
+
+  if (status === 'confirmed') await sendBookingConfirmedEmail(booking._id);
+  if (status === 'cancelled') await sendBookingCancelledEmail(booking._id);
+  if (status === 'completed') await sendTripCompletedEmail(booking._id);
+
+  res.json({ message: `Booking ${status}`, package: await booking.populate(BOOKING_POPULATE) });
 });
 
-// Airport Transfer Routes
-router.get('/airport-transfers', adminAuth, async (req, res) => {
-  try {
-    const transfers = await AirportTransfer.find().sort({ price: 1 });
-    res.json(transfers);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+// Records an offline payment (UPI / bank transfer / cash). There is no payment gateway.
+router.put('/packages/:id/payment-status', async (req, res) => {
+  const { paymentStatus } = req.body;
+  if (!['pending', 'paid'].includes(paymentStatus)) {
+    return res.status(400).json({ message: "paymentStatus must be 'pending' or 'paid'" });
   }
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  if (booking.paymentStatus === 'refunded') {
+    return res.status(400).json({ message: 'This booking has already been refunded' });
+  }
+
+  booking.paymentStatus = paymentStatus;
+  booking.paidAt = paymentStatus === 'paid' ? new Date() : undefined;
+  await booking.save();
+  res.json({ message: `Payment marked as ${paymentStatus}`, package: await booking.populate(BOOKING_POPULATE) });
 });
 
-router.post('/airport-transfers', adminAuth, async (req, res) => {
-  try {
-    const transfer = new AirportTransfer(req.body);
-    await transfer.save();
-    res.status(201).json({ message: 'Airport transfer option added', transfer });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+router.put('/packages/:id/refund', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  if (booking.paymentStatus !== 'paid') {
+    return res.status(400).json({ message: 'Only paid bookings can be refunded.' });
   }
+
+  booking.paymentStatus = 'refunded';
+  await booking.save();
+  await sendRefundEmail(booking._id);
+  res.json({ message: 'Refund recorded', package: await booking.populate(BOOKING_POPULATE) });
 });
 
-router.put('/airport-transfers/:id', adminAuth, async (req, res) => {
-  try {
-    const transfer = await AirportTransfer.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!transfer) {
-      return res.status(404).json({ message: 'Option not found' });
+// Guest left early: shorten the stay (frees the remaining nights) and complete the booking.
+router.put('/packages/:id/early-checkout', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  if (!['booked', 'confirmed'].includes(booking.status)) {
+    return res.status(400).json({ message: 'Only active bookings can be checked out early.' });
+  }
+  const newCheckOut = new Date(req.body.checkOutDate);
+  if (Number.isNaN(newCheckOut.getTime())) return res.status(400).json({ message: 'Please choose a valid date.' });
+  const day = dayNumber(newCheckOut);
+  if (day <= dayNumber(booking.checkInDate) || day >= dayNumber(booking.checkOutDate)) {
+    return res.status(400).json({ message: 'The new check-out must be after check-in and before the original check-out.' });
+  }
+
+  booking.checkOutDate = dayToDate(day);
+  booking.status = 'completed';
+  await booking.save();
+  res.json({ message: 'Early checkout saved', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+router.put('/packages/:id/notes', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  booking.adminNotes = typeof req.body.adminNotes === 'string' ? req.body.adminNotes.trim().slice(0, 2000) : '';
+  await booking.save();
+  res.json({ message: 'Notes saved', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// What this booking costs us (paid to the stay, driver or operator). Empty clears it.
+router.put('/packages/:id/cost', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  const raw = req.body.costTotal;
+  if (raw === '' || raw === null || raw === undefined) {
+    booking.costTotal = undefined;
+  } else {
+    const cost = Number(raw);
+    if (!Number.isFinite(cost) || cost < 0 || cost > 10000000) throw new BookingInputError('Enter the cost as a number, for example 6500.');
+    booking.costTotal = Math.round(cost);
+  }
+  await booking.save();
+  res.json({ message: 'Cost saved', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// How the customer found us. Website requests fill this in by themselves; the team can correct it.
+router.put('/packages/:id/channel', async (req, res) => {
+  if (!CHANNELS.includes(req.body.channel)) throw new BookingInputError('Choose where this customer came from.');
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  booking.channel = req.body.channel;
+  await booking.save();
+  res.json({ message: 'Source saved', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+router.delete('/packages/:id', async (req, res) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return;
+  await booking.deleteOne();
+  res.json({ message: 'Booking deleted' });
+});
+
+// A booking taken by phone or WhatsApp. Either a tour package (tourPackageId) or a custom trip.
+// If the rooms look taken, returns 409 with canForce so the admin can save it anyway.
+router.post('/packages', async (req, res) => {
+  const body = req.body;
+  const name = String(body.customer?.name || '').trim().slice(0, 80);
+  const phone = normalisePhone(body.customer?.phone);
+  const email = String(body.customer?.email || '').trim().toLowerCase();
+  if (!name) throw new BookingInputError("Enter the customer's name.");
+  if (!phone) throw new BookingInputError("Enter the customer's phone number (with country code if outside India).");
+  if (email && !EMAIL_PATTERN.test(email)) throw new BookingInputError('That email address does not look right.');
+
+  let trip;
+  if (body.tourPackageId) {
+    if (!isId(body.tourPackageId)) throw new BookingInputError('Choose a package.');
+    const tourPackage = await TourPackage.findById(body.tourPackageId)
+      .populate('stayId').populate('transportationId').populate('sightseeingIds');
+    if (!tourPackage) throw new BookingInputError('That package no longer exists.');
+    const guests = parseGuestCount(body.numberOfPeople);
+    const plan = await planPackage(tourPackage, parseStartDate(body.checkInDate, { allowPast: true }), guests);
+    if (!plan.checkInDate) throw new BookingInputError(plan.message);
+    const total = tourPackage.price * guests;
+    const costTotal = await tourPackageCost(tourPackage._id, plan, guests);
+    trip = {
+      tourPackageId: tourPackage._id,
+      stayId: tourPackage.stayId._id,
+      transportationId: tourPackage.transportationId?._id,
+      sightseeingIds: tourPackage.sightseeingIds.map((s) => s._id),
+      sightseeingSchedule: plan.schedule,
+      numberOfPeople: guests,
+      numberOfRooms: plan.rooms,
+      numberOfDays: tourPackage.duration.days,
+      checkInDate: plan.checkInDate,
+      checkOutDate: plan.checkOutDate,
+      pricing: { stayTotal: total, transportationTotal: 0, sightseeingTotal: 0, airportTransfer: 0, grandTotal: total },
+      costTotal: costTotal ?? undefined,
+      availability: plan.available ? { available: true } : { available: false, message: plan.message }
+    };
+  } else {
+    trip = await calculateTripPricing({
+      stayId: body.stayId || undefined,
+      numberOfRooms: body.numberOfRooms,
+      transportationId: body.transportationId || undefined,
+      vehicleCount: body.vehicleCount,
+      sightseeingIds: body.sightseeingIds,
+      sightseeingSchedule: body.sightseeingSchedule,
+      numberOfPeople: body.numberOfPeople,
+      checkInDate: body.checkInDate,
+      checkOutDate: body.checkOutDate,
+      airportPickup: Boolean(body.airportPickup),
+      airportTransferDetails: body.airportTransferDetails,
+      allowPastDates: true
+    });
+    trip.availability = await checkAvailability({
+      stayId: trip.stayId,
+      numberOfRooms: trip.numberOfRooms,
+      transportationId: trip.transportationId,
+      vehicleCount: trip.vehicleCount,
+      schedule: trip.sightseeingSchedule,
+      checkInDate: trip.checkInDate,
+      checkOutDate: trip.checkOutDate,
+      numberOfPeople: trip.numberOfPeople
+    });
+  }
+
+  // The team may type the real cost if it differs from the catalogue.
+  if (body.costTotal !== undefined && body.costTotal !== null && body.costTotal !== '') {
+    const cost = Number(body.costTotal);
+    if (!Number.isFinite(cost) || cost < 0) throw new BookingInputError('Enter the cost as a number, for example 6500.');
+    trip.costTotal = Math.round(cost);
+  }
+
+  const { availability, ...tripData } = trip;
+  if (!availability.available && !body.force) {
+    return res.status(409).json({ message: availability.message, canForce: true });
+  }
+
+  const status = body.status === 'confirmed' ? 'confirmed' : 'booked';
+  const paid = body.paymentStatus === 'paid';
+  const account = email ? await User.findOne({ email, emailVerified: true }) : null;
+
+  const booking = await Package.create({
+    ...tripData,
+    userId: account?._id,
+    customer: { name, phone, email: email || undefined },
+    source: 'admin',
+    channel: channelFrom(body.channel),
+    status,
+    requestExpiresAt: status === 'booked' ? await requestExpiry() : undefined,
+    paymentStatus: paid ? 'paid' : 'pending',
+    paidAt: paid ? new Date() : undefined,
+    specialRequests: typeof body.specialRequests === 'string' ? body.specialRequests.trim().slice(0, 1000) : undefined,
+    adminNotes: typeof body.adminNotes === 'string' ? body.adminNotes.trim().slice(0, 2000) : undefined
+  });
+
+  if (status === 'confirmed' && email && body.notifyCustomer) {
+    await sendBookingConfirmedEmail(booking._id);
+  }
+
+  res.status(201).json({ message: 'Booking added', package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// ---------------------------------------------------------------------------------------
+// Business settings (Admin → Settings)
+// ---------------------------------------------------------------------------------------
+const SETTINGS_TEXT = ['businessName', 'address', 'aboutText'];
+const SETTINGS_URLS = ['mapUrl', 'instagramUrl', 'facebookUrl', 'googleReviewUrl'];
+const SETTINGS_PHONES = ['phone', 'whatsappNumber'];
+
+router.get('/settings', async (req, res) => {
+  const doc = await Settings.findOne({ key: 'business' });
+  res.json(doc || new Settings({ key: 'business' }));
+});
+
+router.put('/settings', async (req, res) => {
+  const update = {};
+  const body = req.body;
+
+  for (const field of SETTINGS_TEXT) {
+    if (field in body) update[field] = String(body[field] || '').trim();
+  }
+  if ('businessName' in update && !update.businessName) update.businessName = 'Travollet';
+
+  for (const field of SETTINGS_PHONES) {
+    if (!(field in body)) continue;
+    const raw = String(body[field] || '').trim();
+    if (!raw) {
+      update[field] = '';
+      continue;
     }
-    res.json({ message: 'Option updated successfully', transfer });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+    const phone = normalisePhone(raw);
+    if (!phone) throw new BookingInputError(`${field === 'phone' ? 'Phone' : 'WhatsApp'} number does not look right. Add the country code if outside India.`);
+    update[field] = phone;
   }
+
+  if ('email' in body) {
+    const email = String(body.email || '').trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new BookingInputError('Email address does not look right.');
+    update.email = email;
+  }
+
+  for (const field of SETTINGS_URLS) {
+    if (!(field in body)) continue;
+    const url = String(body[field] || '').trim();
+    if (url && !/^https?:\/\/\S+$/i.test(url)) throw new BookingInputError('Links must start with https://');
+    update[field] = url;
+  }
+
+  if ('requestHoldHours' in body) {
+    const hours = Number(body.requestHoldHours);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 336) throw new BookingInputError('Hold time must be between 1 and 336 hours.');
+    update.requestHoldHours = hours;
+  }
+
+  const doc = await Settings.findOneAndUpdate(
+    { key: 'business' },
+    { $set: update, $setOnInsert: { key: 'business' } },
+    { returnDocument: 'after', upsert: true, runValidators: true }
+  );
+  clearSettingsCache();
+  res.json({ message: 'Settings saved', settings: doc });
 });
 
-router.delete('/airport-transfers/:id', adminAuth, async (req, res) => {
-  try {
-    const transfer = await AirportTransfer.findByIdAndDelete(req.params.id);
-    if (!transfer) {
-      return res.status(404).json({ message: 'Option not found' });
-    }
-    res.json({ message: 'Option deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+// ---------------------------------------------------------------------------------------
+// Emails and sign-in (Admin → Settings): what the server is set up for, and a test email.
+// These come from the server's environment variables, so they are shown here, not edited.
+// ---------------------------------------------------------------------------------------
+router.get('/setup-status', (req, res) => {
+  const email = emailStatus();
+  res.json({
+    googleSignIn: Boolean(googleClientId()),
+    email: email.configured,
+    emailFrom: email.from,
+    adminEmails: adminEmails(),
+    websiteUrl: getClientUrl() || ''
+  });
+});
+
+const emailProblem = (error) => {
+  const text = String(error?.message || error || '');
+  if (/535|Username and Password not accepted|Invalid login|BadCredentials/i.test(text)) {
+    return 'The mail server refused the sign-in. SMTP_USER must be the Gmail address and SMTP_PASS an app password made for that same address (Google Account → Security → App passwords).';
   }
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNECTION|greeting/i.test(text)) {
+    return 'Could not reach the mail server. Check SMTP_HOST (smtp.gmail.com) and SMTP_PORT (587).';
+  }
+  return text.slice(0, 300) || 'The email could not be sent.';
+};
+
+router.post('/test-email',
+  rateLimit({ name: 'test-email', windowMs: 15 * 60 * 1000, max: 5, key: (req) => String(req.user._id) }),
+  async (req, res) => {
+    const team = adminEmails();
+    const to = team.length ? team : [req.user.email];
+    const settings = await getSettings();
+    try {
+      await deliverEmail(to.join(', '), `Test email from ${settings.businessName || 'your website'}`, emailLayout({
+        title: 'Emails are working',
+        body: `<p>This test was sent from Admin → Settings by ${escapeHtml(req.user.name)}.</p>
+          <p>Booking requests, enquiries and chat messages will reach ${escapeHtml(to.join(', '))}, and customers get their emails from ${escapeHtml(emailStatus().from)}.</p>`,
+        settings
+      }));
+    } catch (error) {
+      console.error('[EMAIL] Test email failed:', error.message);
+      return res.status(502).json({ message: emailProblem(error) });
+    }
+    res.json({ message: `Test email sent to ${to.join(', ')}. Check that inbox, and the spam folder.` });
+  });
+
+// ---------------------------------------------------------------------------------------
+// Enquiries from the Contact page
+// ---------------------------------------------------------------------------------------
+router.get('/enquiries', async (req, res) => {
+  res.json(await Enquiry.find().sort({ createdAt: -1 }).limit(300));
+});
+
+router.put('/enquiries/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Enquiry');
+  if (!['new', 'contacted', 'closed'].includes(req.body.status)) {
+    return res.status(400).json({ message: 'Invalid status' });
+  }
+  const enquiry = await Enquiry.findByIdAndUpdate(req.params.id, { status: req.body.status }, { returnDocument: 'after' });
+  if (!enquiry) return notFound(res, 'Enquiry');
+  res.json({ message: 'Enquiry updated', enquiry });
+});
+
+router.delete('/enquiries/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Enquiry');
+  const enquiry = await Enquiry.findByIdAndDelete(req.params.id);
+  if (!enquiry) return notFound(res, 'Enquiry');
+  res.json({ message: 'Enquiry deleted' });
+});
+
+// Newsletter sign-ups from the footer.
+router.get('/subscribers', async (req, res) => {
+  res.json(await Subscriber.find().sort({ createdAt: -1 }).limit(5000));
+});
+
+router.delete('/subscribers/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Subscriber');
+  const subscriber = await Subscriber.findByIdAndDelete(req.params.id);
+  if (!subscriber) return notFound(res, 'Subscriber');
+  res.json({ message: 'Removed from the newsletter list' });
 });
 
 module.exports = router;

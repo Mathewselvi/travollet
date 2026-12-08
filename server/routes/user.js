@@ -1,338 +1,197 @@
 const express = require('express');
-const { auth } = require('../middleware/auth');
+const mongoose = require('mongoose');
 const Stay = require('../models/Stay');
 const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
 const Destination = require('../models/Destination');
-const Package = require('../models/Package');
-
 const AirportTransfer = require('../models/AirportTransfer');
+const { calculateTripPricing, parseStayDates, parseGuestCount } = require('../utils/pricing');
+const {
+  freeRoomsByStay, freeVehicles, activityLoad, dayNumber, dayToDate
+} = require('../utils/availability');
+const { rateLimit } = require('../utils/rateLimit');
 
 const router = express.Router();
 
+const CATEGORIES = ['basic', 'premium', 'luxury'];
 
-const isAvailable = (item, start, end) => {
-  if (!item.unavailableDates || item.unavailableDates.length === 0) return true;
-  if (!start || !end) return true;
+// Optional ?checkIn&checkOut on listing pages. Bad or missing dates just mean "no date filter".
+const optionalDates = (query) => {
+  if (!query.checkIn || !query.checkOut) return null;
+  try {
+    return parseStayDates(query.checkIn, query.checkOut);
+  } catch {
+    return null;
+  }
+};
 
-  const startDate = new Date(start);
-  const endDate = new Date(end);
+const optionalGuests = (value) => {
+  try {
+    return parseGuestCount(value);
+  } catch {
+    return 1;
+  }
+};
 
-  return !item.unavailableDates.some(date => {
-    const d = new Date(date);
-    return d >= startDate && d < endDate;
-  });
+const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const findActiveById = async (Model, id, res, label) => {
+  if (!mongoose.isValidObjectId(id)) {
+    res.status(404).json({ message: `${label} not found` });
+    return null;
+  }
+  const doc = await Model.findOne({ _id: id, isActive: true });
+  if (!doc) res.status(404).json({ message: `${label} not found` });
+  return doc;
 };
 
 
+// Stays in a category ('all' for every category). With dates, each stay gets `freeRooms` and
+// `roomsNeeded` for the travellers, and stays that can't fit the group are left out.
 router.get('/stays/:category', async (req, res) => {
-  try {
-    const { category } = req.params;
-    const { checkIn, checkOut, guests } = req.query;
-
-    if (!['basic', 'premium', 'luxury'].includes(category)) {
-      return res.status(400).json({ message: 'Invalid category' });
-    }
-
-    let query = {
-      category,
-      isActive: true
-    };
-
-    if (guests) {
-      query.maxOccupancy = { $gte: parseInt(guests) };
-    }
-
-    const stays = await Stay.find(query).sort({ pricePerNight: 1 });
-
-
-
-    let availableStays = checkIn && checkOut
-      ? stays.filter(stay => isAvailable(stay, checkIn, checkOut))
-      : stays;
-
-
-    if (checkIn && checkOut && availableStays.length > 0) {
-      const start = new Date(checkIn);
-      const end = new Date(checkOut);
-
-      console.log(`[AVAIL CHECK] CheckIn: ${start}, CheckOut: ${end}`);
-
-      // Get all overlapping bookings
-      const overlappingBookings = await Package.find({
-        status: { $in: ['booked', 'confirmed', 'completed', 'paid'] },
-        checkInDate: { $lt: end },
-        checkOutDate: { $gt: start }
-      }).select('stayId');
-
-      console.log(`[AVAIL CHECK] Overlapping Bookings Found: ${overlappingBookings.length}`);
-
-      const stayBookingCounts = overlappingBookings.reduce((acc, b) => {
-        if (b.stayId) {
-          acc[b.stayId.toString()] = (acc[b.stayId.toString()] || 0) + 1;
-        }
-        return acc;
-      }, {});
-
-      console.log(`[AVAIL CHECK] Booking Counts:`, stayBookingCounts);
-
-      availableStays = availableStays.filter(stay => {
-        const bookedCount = stayBookingCounts[stay._id.toString()] || 0;
-        const totalRooms = stay.totalRooms || 1;
-
-        if (bookedCount >= totalRooms) {
-          console.log(`[AVAIL CHECK] Filtering out stay ${stay.name} (${stay._id}). Booked: ${bookedCount}, Total: ${totalRooms}`);
-          return false;
-        }
-        return true;
-      });
-    }
-
-    res.json(availableStays);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+  const { category } = req.params;
+  if (category !== 'all' && !CATEGORIES.includes(category)) {
+    return res.status(400).json({ message: 'Invalid category' });
   }
+
+  const filter = { isActive: true, ...(category === 'all' ? {} : { category }) };
+  const stays = await Stay.find(filter).sort({ pricePerNight: 1 }).lean();
+  const guests = optionalGuests(req.query.guests);
+  const dates = optionalDates(req.query);
+
+  const withRooms = stays.map((stay) => ({
+    ...stay,
+    roomsNeeded: Math.ceil(guests / Math.max(1, stay.maxOccupancy || 1))
+  }));
+  if (!dates) return res.json(withRooms);
+
+  const free = await freeRoomsByStay(stays, dates.start, dates.end);
+  res.json(withRooms
+    .map((stay) => ({ ...stay, freeRooms: free[stay._id] }))
+    .filter((stay) => stay.freeRooms >= stay.roomsNeeded));
+});
+
+
+// Lowest price and number of stays per category, for honest "from ₹…" labels.
+router.get('/stay-categories', async (req, res) => {
+  const rows = await Stay.aggregate([
+    { $match: { isActive: true } },
+    { $group: { _id: '$category', count: { $sum: 1 }, minPrice: { $min: '$pricePerNight' }, maxPrice: { $max: '$pricePerNight' } } }
+  ]);
+  res.json(CATEGORIES.map((category) => {
+    const row = rows.find((r) => r._id === category);
+    return { category, count: row?.count || 0, minPrice: row?.minPrice ?? null, maxPrice: row?.maxPrice ?? null };
+  }));
 });
 
 
 router.get('/transportation', async (req, res) => {
-  try {
-    const { checkIn, checkOut } = req.query;
+  const vehicles = await Transportation.find({ isActive: true }).sort({ pricePerDay: 1 }).lean();
+  const dates = optionalDates(req.query);
+  if (!dates) return res.json(vehicles);
 
-    const transportation = await Transportation.find({
-      isActive: true
-    }).sort({ pricePerDay: 1 });
-
-
-    let availableTransport = checkIn && checkOut
-      ? transportation.filter(t => isAvailable(t, checkIn, checkOut))
-      : transportation;
-
-
-    if (checkIn && checkOut && availableTransport.length > 0) {
-      const start = new Date(checkIn);
-      const end = new Date(checkOut);
-
-      const overlappingBookings = await Package.find({
-        status: { $in: ['booked', 'confirmed', 'completed', 'paid'] },
-        transportationId: { $ne: null },
-        checkInDate: { $lt: end },
-        checkOutDate: { $gt: start }
-      }).select('transportationId');
-
-      const transportBookingCounts = overlappingBookings.reduce((acc, b) => {
-        acc[b.transportationId.toString()] = (acc[b.transportationId.toString()] || 0) + 1;
-        return acc;
-      }, {});
-
-      availableTransport = availableTransport.filter(t => {
-        const bookedCount = transportBookingCounts[t._id.toString()] || 0;
-        return bookedCount < (t.totalQuantity || 1);
-      });
-    }
-
-    res.json(availableTransport);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const free = await freeVehicles(vehicles, dates.start, dates.end);
+  res.json(vehicles.map((v) => ({ ...v, freeCount: free[v._id] })).filter((v) => v.freeCount > 0));
 });
 
 
+// Experiences. With dates, each one gets `availableDays` (YYYY-MM-DD, check-in to check-out)
+// that still have room for the travellers; experiences with no free day are left out.
 router.get('/sightseeing', async (req, res) => {
-  try {
-    const { checkIn, checkOut } = req.query;
+  const activities = await Sightseeing.find({ isActive: true }).sort({ pricePerPerson: 1 }).lean();
+  const dates = optionalDates(req.query);
+  if (!dates) return res.json(activities);
 
-    const sightseeing = await Sightseeing.find({
-      isActive: true
-    }).sort({ pricePerPerson: 1 });
+  const guests = optionalGuests(req.query.guests);
+  const firstDay = dayNumber(dates.start);
+  const lastDay = dayNumber(dates.end);
+  const load = await activityLoad(activities.map((a) => a._id), firstDay, lastDay);
 
-
-    let availableSightseeing = checkIn && checkOut
-      ? sightseeing.filter(s => isAvailable(s, checkIn, checkOut))
-      : sightseeing;
-
-
-
-
-
-
-
-
-
-
-
-    if (checkIn && checkOut && availableSightseeing.length > 0) {
-      const start = new Date(checkIn);
-      const end = new Date(checkOut);
-      const requestedPeople = parseInt(req.query.guests) || 1;
-
-      // Sightseeing is more complex because it's per day capacity
-      // We'll filter each sightseeing option
-      const filteredSightseeing = [];
-
-      for (const sight of availableSightseeing) {
-        let isFullyAvailable = true;
-
-        // Loop through each day of the request
-        for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
-          const dayStart = new Date(d);
-          dayStart.setHours(0, 0, 0, 0);
-          const dayEnd = new Date(d);
-          dayEnd.setHours(23, 59, 59, 999);
-
-          const bookingsThatDay = await Package.find({
-            status: { $in: ['booked', 'confirmed', 'completed', 'paid'] },
-            sightseeingIds: sight._id,
-            checkInDate: { $lt: dayEnd },
-            checkOutDate: { $gt: dayStart }
-          }).select('numberOfPeople');
-
-          const totalPeopleBooked = bookingsThatDay.reduce((sum, b) => sum + (b.numberOfPeople || 0), 0);
-          if (totalPeopleBooked + requestedPeople > (sight.maxSlotsPerDay || 50)) {
-            isFullyAvailable = false;
-            break;
-          }
-        }
-
-        if (isFullyAvailable) {
-          filteredSightseeing.push(sight);
-        }
-      }
-      availableSightseeing = filteredSightseeing;
+  const result = [];
+  for (const activity of activities) {
+    const blocked = new Set((activity.unavailableDates || []).map(dayNumber));
+    const capacity = activity.maxSlotsPerDay || 50;
+    const availableDays = [];
+    for (let day = firstDay; day <= lastDay; day += 1) {
+      if (blocked.has(day)) continue;
+      if ((load.get(`${activity._id}:${day}`) || 0) + guests > capacity) continue;
+      availableDays.push(dayToDate(day).toISOString().slice(0, 10));
     }
-
-    res.json(availableSightseeing);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+    if (availableDays.length) result.push({ ...activity, availableDays });
   }
+  res.json(result);
 });
 
 
 router.get('/destinations', async (req, res) => {
-  try {
-    const destinations = await Destination.find({
-      isActive: true
-    }).sort({ createdAt: -1 });
+  const destinations = await Destination.find({ isActive: true }).sort({ createdAt: -1 });
+  res.json(destinations);
+});
 
-    res.json(destinations);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+
+// One destination plus experiences that take place there.
+router.get('/destinations/:id', async (req, res) => {
+  const destination = await findActiveById(Destination, req.params.id, res, 'Destination');
+  if (!destination) return;
+  const pattern = new RegExp(escapeRegex(destination.name), 'i');
+  const experiences = await Sightseeing.find({
+    isActive: true,
+    $or: [{ location: pattern }, { name: pattern }, { description: pattern }]
+  }).limit(6);
+  res.json({ destination, experiences });
 });
 
 
 router.get('/stays/details/:id', async (req, res) => {
-  try {
-    const stay = await Stay.findOne({
-      _id: req.params.id,
-      isActive: true
-    });
-
-    if (!stay) {
-      return res.status(404).json({ message: 'Stay not found' });
-    }
-
-    res.json(stay);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const stay = await findActiveById(Stay, req.params.id, res, 'Stay');
+  if (stay) res.json(stay);
 });
 
 
 router.get('/transportation/details/:id', async (req, res) => {
-  try {
-    const transportation = await Transportation.findOne({
-      _id: req.params.id,
-      isActive: true
-    });
-
-    if (!transportation) {
-      return res.status(404).json({ message: 'Transportation not found' });
-    }
-
-    res.json(transportation);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const vehicle = await findActiveById(Transportation, req.params.id, res, 'Transportation');
+  if (vehicle) res.json(vehicle);
 });
 
 
 router.get('/sightseeing/details/:id', async (req, res) => {
-  try {
-    const sightseeing = await Sightseeing.findOne({
-      _id: req.params.id,
-      isActive: true
-    });
-
-    if (!sightseeing) {
-      return res.status(404).json({ message: 'Sightseeing not found' });
-    }
-
-    res.json(sightseeing);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const activity = await findActiveById(Sightseeing, req.params.id, res, 'Experience');
+  if (activity) res.json(activity);
 });
 
 
-router.post('/calculate-price', async (req, res) => {
-  try {
-    const { stayId, transportationId, sightseeingIds, numberOfPeople, numberOfDays } = req.body;
-
-
-    const stay = await Stay.findById(stayId);
-    if (!stay || !stay.isActive) {
-      return res.status(404).json({ message: 'Stay not found' });
-    }
-
-
-    const transportation = await Transportation.findById(transportationId);
-    if (!transportation || !transportation.isActive) {
-      return res.status(404).json({ message: 'Transportation not found' });
-    }
-
-
-    const sightseeing = await Sightseeing.find({
-      _id: { $in: sightseeingIds },
-      isActive: true
+// Live price preview for the Customize page and the single-item request form. Same
+// calculation as booking, so the preview always matches what is saved. Every part is
+// optional, but at least one must be chosen. Never returns our buying price.
+router.post('/calculate-price',
+  rateLimit({ name: 'price', windowMs: 60 * 1000, max: 120 }),
+  async (req, res) => {
+    const trip = await calculateTripPricing({
+      stayId: req.body.stayId || undefined,
+      numberOfRooms: req.body.numberOfRooms,
+      transportationId: req.body.transportationId || undefined,
+      vehicleCount: req.body.vehicleCount,
+      sightseeingIds: req.body.sightseeingIds,
+      sightseeingSchedule: req.body.sightseeingSchedule,
+      numberOfPeople: req.body.numberOfPeople,
+      checkInDate: req.body.checkInDate,
+      checkOutDate: req.body.checkOutDate,
+      airportPickup: Boolean(req.body.airportPickup),
+      airportTransferDetails: req.body.airportTransferDetails
     });
-
-
-    const stayTotal = stay.pricePerNight * numberOfDays;
-    const transportationTotal = transportation.pricePerDay * numberOfDays;
-    const sightseeingTotal = sightseeing.reduce((total, sight) =>
-      total + (sight.pricePerPerson * numberOfPeople), 0
-    );
-    const grandTotal = stayTotal + transportationTotal + sightseeingTotal;
 
     res.json({
-      pricing: {
-        stayTotal,
-        transportationTotal,
-        sightseeingTotal,
-        grandTotal
-      },
-      breakdown: {
-        stay: `₹${stay.pricePerNight} × ${numberOfDays} days = ₹${stayTotal}`,
-        transportation: `₹${transportation.pricePerDay} × ${numberOfDays} days = ₹${transportationTotal}`,
-        sightseeing: `Total for ${numberOfPeople} people = ₹${sightseeingTotal}`,
-        total: `₹${grandTotal}`
-      }
+      pricing: trip.pricing,
+      numberOfNights: trip.numberOfDays,
+      numberOfRooms: trip.numberOfRooms,
+      vehicleCount: trip.vehicleCount
     });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
+  });
 
 
 router.get('/airport-transfers', async (req, res) => {
-  try {
-    const transfers = await AirportTransfer.find({ isActive: true }).sort({ price: 1 });
-    res.json(transfers);
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
+  const transfers = await AirportTransfer.find({ isActive: true }).sort({ price: 1 });
+  res.json(transfers);
 });
 
 module.exports = router;

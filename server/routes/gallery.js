@@ -1,96 +1,59 @@
 const express = require('express');
-const router = express.Router();
-const multer = require('multer');
+const mongoose = require('mongoose');
 const Gallery = require('../models/Gallery');
 const { adminAuth } = require('../middleware/auth');
-const { storage, cloudinary } = require('../config/cloudinary');
+const { cloudinary } = require('../config/cloudinary');
 
-const upload = multer({ storage: storage });
+const router = express.Router();
 
-router.post('/', adminAuth, upload.array('images', 20), async (req, res) => {
-    try {
-        console.log('--- Gallery Upload Debug ---');
-        console.log('Headers:', req.headers);
-        console.log('Req Files:', req.files);
-        console.log('Req Body:', req.body);
+const isImageUrl = (url) => typeof url === 'string' && /^https:\/\/\S+$/i.test(url.trim());
 
-        if (!req.files || req.files.length === 0) {
-            console.error('No files found in request');
-            const debugInfo = {
-                contentType: req.headers['content-type'],
-                bodyKeys: Object.keys(req.body || {}),
-                filesType: typeof req.files,
-                isFilesArray: Array.isArray(req.files)
-            };
-            return res.status(400).json({
-                message: 'No image files uploaded',
-                debug: debugInfo
-            });
-        }
-
-        const uploadedImages = [];
-
-        for (const file of req.files) {
-
-            // Cloudinary storage puts the url in file.path and public_id in file.filename (or file.public_id depending on config)
-            const imageUrl = file.path;
-            const publicId = file.filename; // multer-storage-cloudinary uses filename for public_id
-
-            const newImage = new Gallery({
-                imageUrl,
-                caption: req.body.caption || '',
-                publicId: publicId,
-                uploadedBy: req.user ? req.user.id : null
-            });
-
-            await newImage.save();
-            uploadedImages.push(newImage);
-        }
-
-        res.status(201).json({
-            message: `${uploadedImages.length} images uploaded successfully`,
-            images: uploadedImages
-        });
-    } catch (error) {
-        console.error('Upload Error:', error);
-        res.status(500).json({ message: 'Server error during upload', error: error.message });
+// The admin's browser uploads the files to Cloudinary first, then sends us the results:
+// { images: [{ imageUrl, publicId }], caption }.
+router.post('/', adminAuth, async (req, res) => {
+    const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 30) : [];
+    const valid = images.filter((img) => isImageUrl(img?.imageUrl));
+    if (!valid.length) {
+        return res.status(400).json({ message: 'No images to add' });
     }
+
+    const caption = typeof req.body.caption === 'string' ? req.body.caption.trim().slice(0, 200) : '';
+    const saved = await Gallery.insertMany(valid.map((img) => ({
+        imageUrl: img.imageUrl.trim(),
+        publicId: typeof img.publicId === 'string' ? img.publicId : undefined,
+        caption,
+        uploadedBy: req.user._id
+    })));
+
+    res.status(201).json({ message: `${saved.length} image(s) added`, images: saved });
 });
 
 
 router.get('/', async (req, res) => {
-    try {
-        const images = await Gallery.find().sort({ createdAt: -1 });
-        res.json(images);
-    } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
-    }
+    const images = await Gallery.find().sort({ createdAt: -1 }).limit(200);
+    res.json(images);
 });
 
 
 router.delete('/:id', adminAuth, async (req, res) => {
-    try {
-        const image = await Gallery.findById(req.params.id);
-        if (!image) {
-            return res.status(404).json({ message: 'Image not found' });
-        }
-
-        // Delete from Cloudinary
-        if (image.publicId) {
-            try {
-                await cloudinary.uploader.destroy(image.publicId);
-            } catch (err) {
-                console.warn(`Failed to delete from Cloudinary: ${err.message}`);
-            }
-        }
-
-        await Gallery.findByIdAndDelete(req.params.id);
-
-        res.json({ message: 'Image deleted successfully' });
-    } catch (error) {
-        console.error('Delete Error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+        return res.status(404).json({ message: 'Image not found' });
     }
+    const image = await Gallery.findById(req.params.id);
+    if (!image) {
+        return res.status(404).json({ message: 'Image not found' });
+    }
+
+    if (image.publicId) {
+        try {
+            await cloudinary.uploader.destroy(image.publicId);
+        } catch (err) {
+            console.warn(`Failed to delete from Cloudinary: ${err.message}`);
+        }
+    }
+
+    await image.deleteOne();
+    res.json({ message: 'Image deleted' });
 });
 
 module.exports = router;

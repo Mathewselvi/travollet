@@ -1,119 +1,115 @@
-import { createContext, useContext, useReducer, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import { authAPI } from '../utils/api';
+import { messageFrom } from '../utils/toast';
+import { AuthContext } from './contexts';
 
-const AuthContext = createContext();
+const storage = {
+  get: (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set: (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // storage blocked (private mode): stay logged in for this tab only
+    }
+  },
+  remove: (key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+};
 
-const authReducer = (state, action) => {
+const reducer = (state, action) => {
   switch (action.type) {
-    case 'LOGIN_START':
-      return { ...state, loading: true, error: null };
-    case 'LOGIN_SUCCESS':
-      return { ...state, loading: false, user: action.payload, isAuthenticated: true };
-    case 'LOGIN_FAILURE':
-      return { ...state, loading: false, error: action.payload, isAuthenticated: false };
-    case 'LOGOUT':
-      return { ...state, user: null, isAuthenticated: false };
-    case 'SET_LOADING':
-      return { ...state, loading: action.payload };
+    case 'SET_USER':
+      return { user: action.user, isAuthenticated: Boolean(action.user), loading: false };
+    case 'DONE':
+      return { ...state, loading: false };
     default:
       return state;
   }
 };
 
 export const AuthProvider = ({ children }) => {
-  const [state, dispatch] = useReducer(authReducer, {
+  const [state, dispatch] = useReducer(reducer, undefined, () => ({
     user: null,
     isAuthenticated: false,
-    loading: true,
-    error: null,
-  });
+    loading: Boolean(storage.get('token'))
+  }));
 
-  const checkAuth = async () => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      dispatch({ type: 'SET_LOADING', payload: false });
-      return;
-    }
-
-    try {
-      const response = await authAPI.getProfile();
-      dispatch({ type: 'LOGIN_SUCCESS', payload: response.data.user });
-    } catch {
-      localStorage.removeItem('token');
-      dispatch({ type: 'LOGOUT' });
-    }
-    dispatch({ type: 'SET_LOADING', payload: false });
-  };
-
-  useEffect(() => {
-    checkAuth();
+  const setSession = useCallback((token, user) => {
+    if (token) storage.set('token', token);
+    dispatch({ type: 'SET_USER', user });
   }, []);
 
-  const login = async (credentials) => {
-    dispatch({ type: 'LOGIN_START' });
-    try {
-      const response = await authAPI.login(credentials);
-      const { token, user } = response.data;
-      localStorage.setItem('token', token);
-      dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-      return { success: true };
-    } catch (error) {
-      const errorMessage = error.response?.data?.message || 'Login failed';
-      dispatch({ type: 'LOGIN_FAILURE', payload: errorMessage });
-      return { success: false, error: errorMessage };
-    }
-  };
+  const logout = useCallback(() => {
+    storage.remove('token');
+    dispatch({ type: 'SET_USER', user: null });
+  }, []);
 
-  const googleLogin = async (credential) => {
-    dispatch({ type: 'LOGIN_START' });
-    try {
-      const response = await authAPI.googleLogin(credential);
-      const { token, user } = response.data;
-      localStorage.setItem('token', token);
-      dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-      return { success: true };
-    } catch (error) {
-      const errorMessage = error.response?.data?.message || 'Google login failed';
-      dispatch({ type: 'LOGIN_FAILURE', payload: errorMessage });
-      return { success: false, error: errorMessage };
-    }
-  };
+  // Restore the session on page load.
+  useEffect(() => {
+    if (!storage.get('token')) return undefined;
+    let active = true;
+    authAPI.getProfile()
+      .then(({ data }) => {
+        if (active) dispatch({ type: 'SET_USER', user: data.user });
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error.response?.status === 401) {
+          storage.remove('token');
+          dispatch({ type: 'SET_USER', user: null });
+        } else {
+          dispatch({ type: 'DONE' });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const register = async (userData) => {
-    dispatch({ type: 'LOGIN_START' });
-    try {
-      const response = await authAPI.register(userData);
-      const { token, user } = response.data;
-      localStorage.setItem('token', token);
-      dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-      return { success: true };
-    } catch (error) {
-      const errorMessage = error.response?.data?.message || 'Registration failed';
-      dispatch({ type: 'LOGIN_FAILURE', payload: errorMessage });
-      return { success: false, error: errorMessage };
-    }
-  };
+  // The API layer fires this when the server rejects the session (expired, password changed).
+  useEffect(() => {
+    window.addEventListener('auth:expired', logout);
+    return () => window.removeEventListener('auth:expired', logout);
+  }, [logout]);
 
-  const logout = () => {
-    localStorage.removeItem('token');
-    dispatch({ type: 'LOGOUT' });
-  };
+  const run = useCallback(async (request) => {
+    try {
+      const { data } = await request();
+      setSession(data.token, data.user);
+      return { success: true, data };
+    } catch (error) {
+      return { success: false, error: messageFrom(error) };
+    }
+  }, [setSession]);
+
+  const login = useCallback((credentials) => run(() => authAPI.login(credentials)), [run]);
+  const register = useCallback((userData) => run(() => authAPI.register(userData)), [run]);
+  const googleLogin = useCallback((credential) => run(() => authAPI.googleLogin(credential)), [run]);
+  const resetPassword = useCallback((token, password) => run(() => authAPI.resetPassword(token, password)), [run]);
+  const changePassword = useCallback((data) => run(() => authAPI.changePassword(data)), [run]);
+  const updateUser = useCallback((user) => dispatch({ type: 'SET_USER', user }), []);
 
   const value = useMemo(() => ({
     ...state,
     login,
-    googleLogin,
     register,
+    googleLogin,
+    resetPassword,
+    changePassword,
     logout,
-  }), [state, login, googleLogin, register, logout]);
+    updateUser
+  }), [state, login, register, googleLogin, resetPassword, changePassword, logout, updateUser]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-};
-
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 };
