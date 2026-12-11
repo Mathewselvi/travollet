@@ -1,6 +1,9 @@
 import { Link } from 'react-router-dom';
-import { formatMoney, vehicleTypeLabel } from '../utils/format';
+import Stars from './common/Stars';
+import SaveButton from './details/SaveButton';
+import { formatMoney, plural, vehicleTypeLabel } from '../utils/format';
 import { firstImage, handleImageError } from '../utils/images';
+import { vehicleLine } from '../utils/vehicleInfo';
 
 const PinIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
@@ -10,6 +13,9 @@ const PeopleIcon = () => (
 );
 const SwapIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" /></svg>
+);
+const CheckIcon = () => (
+  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
 );
 const ClockIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
@@ -22,41 +28,61 @@ const Line = ({ icon, children }) => (
 );
 
 // Card for a stay, vehicle or experience (the original category-page card), linking to its page.
-// On the search results it also shows a line about the chosen dates (`note`) and a Request
-// button (`action`) beside the details link.
-const ItemCard = ({ item, type, note, action }) => {
+// Each gets a heart to save it; stays and experiences also their guest rating, and a line when
+// our team has been there. On the search results and list pages with dates it also shows a line
+// about the chosen dates (`note`) and a Request button (`action`) beside the details link;
+// `full` greys the photo when nothing is free on those dates.
+const ItemCard = ({ item, type, note, action, full = false }) => {
   const kind = type === 'sightseeing' ? 'activity' : type;
   const path = { stay: '/stays', transport: '/transport', activity: '/activity' }[kind];
   const price = {
-    stay: `${formatMoney(item.pricePerNight)} / night`,
+    stay: `${(item.roomTypes || []).length > 1 ? 'From ' : ''}${formatMoney(item.pricePerNight)} / night`,
     transport: `${formatMoney(item.pricePerDay)} / day`,
-    activity: `${formatMoney(item.pricePerPerson)} / person`
+    activity: item.privateOnly && typeof item.privatePrice === 'number'
+      ? `${formatMoney(item.privatePrice)} / group`
+      : `${formatMoney(item.pricePerPerson)} / person`
   }[kind];
   const hasImage = (item.images || []).some((src) => src && src.trim()) || item.image;
+  const checked = kind !== 'transport' && (item.teamNote || item.lastVisitedOn);
+  const ride = kind === 'transport' ? vehicleLine(item) : '';
 
   return (
     <div className="group bg-white rounded-xl overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 border border-gray-100">
-      <Link to={`${path}/${item._id}`} className="block h-56 overflow-hidden relative" tabIndex={-1} aria-hidden="true">
-        {hasImage ? (
-          <img
-            src={firstImage(item, 700)}
-            alt={item.name}
-            loading="lazy"
-            decoding="async"
-            onError={handleImageError}
-            className="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-700"
-          />
-        ) : (
-          <div className="w-full h-full bg-gray-200 flex items-center justify-center text-gray-400">
-            No Image
+      <div className="relative">
+        <Link to={`${path}/${item._id}`} className="block h-56 overflow-hidden relative" tabIndex={-1} aria-hidden="true">
+          {hasImage ? (
+            <img
+              src={firstImage(item, 700)}
+              alt={item.name}
+              loading="lazy"
+              decoding="async"
+              onError={handleImageError}
+              className={`w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-700 ${full ? 'grayscale opacity-70' : ''}`}
+            />
+          ) : (
+            <div className="w-full h-full bg-gray-200 flex items-center justify-center text-gray-400">
+              No Image
+            </div>
+          )}
+          <div className="absolute top-4 right-4 bg-white/95 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider shadow-sm text-black">
+            {price}
           </div>
-        )}
-        <div className="absolute top-4 right-4 bg-white/95 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider shadow-sm text-black">
-          {price}
-        </div>
-      </Link>
+          {full && (
+            <div className="absolute inset-x-0 bottom-0 bg-black/75 text-white text-xs font-bold uppercase tracking-wider text-center py-2">
+              Full for your dates
+            </div>
+          )}
+        </Link>
+        <SaveButton type={kind} item={item} light className="absolute top-3 left-3" />
+      </div>
       <div className="p-6">
         <h3 className="text-xl font-serif font-bold mb-2 text-black group-hover:text-gray-700 transition-colors">{item.name}</h3>
+        {item.reviewCount > 0 && (
+          <p className="flex items-center gap-2 text-sm text-gray-600 mb-3">
+            <Stars value={item.rating} size={14} />
+            <span><span className="font-bold text-black">{Number(item.rating).toFixed(1)}</span> ({plural(item.reviewCount, 'review')})</span>
+          </p>
+        )}
 
         <div className="space-y-2 text-sm text-gray-600 mb-6">
           {kind === 'stay' && (
@@ -65,14 +91,20 @@ const ItemCard = ({ item, type, note, action }) => {
               <Line icon={<PeopleIcon />}>Max {item.maxOccupancy} Guests{item.totalRooms > 1 ? ' per room' : ''}</Line>
             </>
           )}
-          {kind === 'transport' && <Line icon={<SwapIcon />}>{vehicleTypeLabel(item.type)}</Line>}
+          {kind === 'transport' && (
+            <>
+              <Line icon={<SwapIcon />}>{vehicleTypeLabel(item.type)}</Line>
+              {ride && <Line icon={<CheckIcon />}>{ride}</Line>}
+            </>
+          )}
           {kind === 'activity' && (
             <>
               {item.location && <Line icon={<PinIcon />}>{item.location}</Line>}
               {item.duration && <Line icon={<ClockIcon />}>{item.duration}</Line>}
             </>
           )}
-          {note && <p className="text-black font-medium">{note}</p>}
+          {checked && <Line icon={<CheckIcon />}>Checked by our team</Line>}
+          {note && <p className={full ? 'text-red-600 font-medium' : 'text-black font-medium'}>{note}</p>}
         </div>
 
         {action ? (

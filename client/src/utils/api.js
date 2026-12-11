@@ -51,10 +51,19 @@ export const userAPI = {
   getStays: (category = 'all', params) => api.get(`/user/stays/${category}`, { params }),
   getStayCategories: () => api.get('/user/stay-categories'),
   getStayDetails: (id) => api.get(`/user/stays/details/${id}`),
+  // Room types with what is free and the price for dates and travellers.
+  getStayRooms: (id, params) => api.get(`/user/stays/details/${id}/rooms`, { params }),
+  // A month of nightly prices and availability: { month: 'YYYY-MM', guests }.
+  getStayCalendar: (id, params) => api.get(`/user/stays/details/${id}/calendar`, { params }),
   getTransportation: (params) => api.get('/user/transportation', { params }),
-  getTransportationDetails: (id) => api.get(`/user/transportation/details/${id}`),
+  // With { checkIn, checkOut } it also says how many are free (`freeCount`).
+  getTransportationDetails: (id, params) => api.get(`/user/transportation/details/${id}`, { params }),
+  // A month of how many are free each day: { month, count }.
+  getVehicleCalendar: (id, params) => api.get(`/user/transportation/details/${id}/calendar`, { params }),
   getSightseeing: (params) => api.get('/user/sightseeing', { params }),
   getSightseeingDetails: (id) => api.get(`/user/sightseeing/details/${id}`),
+  // A month of places left per day (and per start time): { month, guests, private }.
+  getSightseeingCalendar: (id, params) => api.get(`/user/sightseeing/details/${id}/calendar`, { params }),
   getDestinations: () => api.get('/user/destinations'),
   getDestination: (id) => api.get(`/user/destinations/${id}`),
   getAirportTransfers: () => api.get('/user/airport-transfers'),
@@ -81,6 +90,46 @@ export const packageAPI = {
   removePackage: (id) => api.delete(`/packages/${id}`),
   // The invoice PDF, once the team has recorded a payment.
   getInvoice: (id) => api.get(`/packages/${id}/invoice`, { responseType: 'blob' }),
+};
+
+// Guest reviews: only from completed trips, through the link in the thank-you email.
+export const reviewAPI = {
+  list: (type, item, params) => api.get('/reviews', { params: { type, item, ...params } }),
+  getForBooking: (token) => api.get(`/reviews/booking/${encodeURIComponent(token)}`),
+  submit: (token, reviews) => api.post(`/reviews/booking/${encodeURIComponent(token)}`, { reviews }),
+};
+
+// A bike's calendar, the same for the team and the agency: close days with { from, to, close },
+// and note down the agency's own bookings as { from, to, count, note }.
+const vehicleCalendarAPI = (base) => ({
+  getCalendar: (id, month) => api.get(`${base}/${id}/calendar`, { params: { month } }),
+  changeDays: (id, change) => api.put(`${base}/${id}/availability`, change),
+  confirm: (id) => api.post(`${base}/${id}/availability/confirm`),
+  addHold: (id, hold) => api.post(`${base}/${id}/holds`, hold),
+  removeHold: (id, holdId) => api.delete(`${base}/${id}/holds/${holdId}`),
+});
+
+// The owner portal: stay owners and bike agencies keep their calendar up to date and answer
+// requests.
+export const ownerAPI = {
+  me: () => api.get('/owner/me'),
+  getCalendar: (stayId, month) => api.get(`/owner/stays/${stayId}/calendar`, { params: { month } }),
+  changeCalendar: (stayId, change) => api.put(`/owner/stays/${stayId}/availability`, change),
+  confirmCalendar: (stayId) => api.post(`/owner/stays/${stayId}/availability/confirm`),
+  getRequests: () => api.get('/owner/requests'),
+  // `kind` is 'stay' or 'vehicle'.
+  reply: (bookingId, answer, note, kind) => api.post(`/owner/requests/${bookingId}/reply`, { answer, note, kind }),
+  getBookings: (when = 'upcoming') => api.get('/owner/bookings', { params: { when } }),
+  // Bikes: two weeks of every bike at a glance; a bike's calendar (close days, note down the
+  // agency's own bookings).
+  getVehicleBoard: (from) => api.get('/owner/vehicles/board', { params: { from } }),
+  confirmVehicles: () => api.post('/owner/vehicles/confirm'),
+  vehicles: vehicleCalendarAPI('/owner/vehicles'),
+  // Links that work without signing in (from WhatsApp or email).
+  getReplyLink: (token) => api.get(`/owner/reply/${encodeURIComponent(token)}`),
+  replyByLink: (token, answer, note) => api.post(`/owner/reply/${encodeURIComponent(token)}`, { answer, note }),
+  getCalendarCheck: (token) => api.get(`/owner/calendar-check/${encodeURIComponent(token)}`),
+  confirmCalendarCheck: (token) => api.post(`/owner/calendar-check/${encodeURIComponent(token)}`),
 };
 
 export const chatAPI = {
@@ -117,6 +166,41 @@ export const adminAPI = {
   saveCost: (id, costTotal) => api.put(`/admin/packages/${id}/cost`, { costTotal }),
   saveChannel: (id, channel) => api.put(`/admin/packages/${id}/channel`, { channel }),
   deleteBooking: (id) => api.delete(`/admin/packages/${id}`),
+  // The stay's owner (`part` 'stay') or the bike's agency ('vehicle') for a booking: ask them,
+  // note their answer, record what we paid them.
+  getBookingOwner: (id, part = 'stay') => api.get(`/admin/packages/${id}/owner`, { params: { part } }),
+  askOwner: (id, channel, part = 'stay') => api.post(`/admin/packages/${id}/ask-owner`, { channel, part }),
+  saveOwnerReply: (id, answer, note, part = 'stay') => api.put(`/admin/packages/${id}/owner-reply`, { answer, note, part }),
+  saveOwnerPayout: (id, payout, part = 'stay') => api.put(`/admin/packages/${id}/owner-payout`, { ...payout, part }),
+  // Another agency's bike for a booking, when the first says no.
+  getBookingVehicles: (id) => api.get(`/admin/packages/${id}/vehicles`),
+  moveBookingVehicle: (id, transportationId, force = false) => api.put(`/admin/packages/${id}/vehicle`, { transportationId, force }),
+
+  // Stay calendars: { from, to, close } or { from, to, roomType, rooms }.
+  getStayCalendar: (stayId, month) => api.get(`/admin/stays/${stayId}/calendar`, { params: { month } }),
+  changeStayCalendar: (stayId, change) => api.put(`/admin/stays/${stayId}/availability`, change),
+  confirmStayCalendar: (stayId) => api.post(`/admin/stays/${stayId}/availability/confirm`),
+
+  getOwners: () => api.get('/admin/owners'),
+  createOwner: (data) => api.post('/admin/owners', data),
+  updateOwner: (id, data) => api.put(`/admin/owners/${id}`, data),
+  inviteOwner: (id) => api.post(`/admin/owners/${id}/invite`),
+  removeOwner: (id) => api.delete(`/admin/owners/${id}`),
+
+  // Bike rental agencies, their bikes and their logins.
+  getAgencies: () => api.get('/admin/agencies'),
+  createAgency: (data) => api.post('/admin/agencies', data),
+  updateAgency: (id, data) => api.put(`/admin/agencies/${id}`, data),
+  removeAgency: (id) => api.delete(`/admin/agencies/${id}`),
+  addAgencyLogin: (id, email) => api.post(`/admin/agencies/${id}/logins`, { email }),
+  inviteAgencyLogin: (id, userId) => api.post(`/admin/agencies/${id}/logins/${userId}/invite`),
+  removeAgencyLogin: (id, userId) => api.delete(`/admin/agencies/${id}/logins/${userId}`),
+  getVehicleBoard: (from) => api.get('/admin/vehicle-board', { params: { from } }),
+  vehicles: vehicleCalendarAPI('/admin/transportation'),
+
+  getReviews: () => api.get('/admin/reviews'),
+  updateReview: (id, data) => api.put(`/admin/reviews/${id}`, data),
+  deleteReview: (id) => api.delete(`/admin/reviews/${id}`),
 
   getAllConversations: () => api.get('/chat/conversations'),
   getConversationMessages: (userId) => api.get(`/chat/history/${userId}`),

@@ -26,10 +26,20 @@ const userSchema = new mongoose.Schema({
     type: String,
     trim: true
   },
+  // 'owner': a partner who uses the owner portal: a stay owner (the stays in `ownedStays`), a
+  // bike rental agency (`ownedAgency`), or both.
   role: {
     type: String,
-    enum: ['user', 'admin'],
+    enum: ['user', 'admin', 'owner'],
     default: 'user'
+  },
+  ownedStays: [{
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Stay'
+  }],
+  ownedAgency: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Agency'
   },
   emailVerified: {
     type: Boolean,

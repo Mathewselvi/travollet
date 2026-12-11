@@ -4,7 +4,7 @@ const { getClientUrl } = require('./clientUrl');
 const { formatPhone } = require('./phone');
 const { bookingRef } = require('./emailTemplates');
 const {
-  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural
+  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural, stayNameOf, mealLabel
 } = require('./bookingInfo');
 const {
   paymentsOf, amountPaid, balanceDue, METHOD_LABELS, IST_OFFSET_MS
@@ -138,7 +138,10 @@ const invoiceItems = (booking) => {
   const pricing = booking.pricing || {};
   const n = nights(booking);
   const activities = scheduledActivities(booking);
-  const stayLine = booking.stayId?.name ? `${booking.stayId.name}${booking.stayId.location ? `, ${booking.stayId.location}` : ''}` : '';
+  const stayName = stayNameOf(booking);
+  const stayLine = stayName ? `${stayName}${booking.stayId.location ? `, ${booking.stayId.location}` : ''}` : '';
+  const rooms = booking.numberOfRooms || 1;
+  const roomLine = booking.roomTypeName ? `${rooms} × ${booking.roomTypeName}` : plural(rooms, 'room');
   const items = [];
 
   if (booking.tourPackageId) {
@@ -155,8 +158,15 @@ const invoiceItems = (booking) => {
   } else if (booking.stayId || pricing.stayTotal) {
     items.push({
       title: 'Accommodation',
-      details: [stayLine, `${plural(booking.numberOfRooms || 1, 'room')} × ${plural(n, 'night')} · ${dateRange(booking)}`],
+      details: [stayLine, `${roomLine} × ${plural(n, 'night')} · ${dateRange(booking)}`],
       amount: pricing.stayTotal
+    });
+  }
+  if (!booking.tourPackageId && pricing.mealsTotal) {
+    items.push({
+      title: `Meals: ${mealLabel(booking.mealPlan) || 'Meal plan'}`,
+      details: [`${plural(booking.numberOfPeople, 'guest')} × ${plural(n, 'night')}`],
+      amount: pricing.mealsTotal
     });
   }
   if (!booking.tourPackageId && (booking.transportationId || pricing.transportationTotal)) {
@@ -169,7 +179,7 @@ const invoiceItems = (booking) => {
   if (!booking.tourPackageId && (activities.length || pricing.sightseeingTotal)) {
     items.push({
       title: `Experiences for ${plural(booking.numberOfPeople, 'traveller')}`,
-      details: activities.map((a) => `${a.name}${a.date ? ` · ${calendarDate(a.date)}` : ''}`),
+      details: activities.map((a) => [a.name, a.date && calendarDate(a.date), a.time, a.private && 'private trip'].filter(Boolean).join(' · ')),
       amount: pricing.sightseeingTotal
     });
   }

@@ -14,6 +14,10 @@ const DEFAULTS = {
   googleReviewUrl: '',
   aboutText: '',
   requestHoldHours: 48,
+  // Share of the trip total paid in advance once a request is confirmed.
+  advancePercent: 30,
+  googleRating: 0,
+  googleReviewCount: 0,
   // From the API's GOOGLE_CLIENT_ID; empty when Google sign-in is not set up.
   googleClientId: ''
 };

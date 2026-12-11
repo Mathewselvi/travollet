@@ -1,6 +1,6 @@
 const Package = require('../models/Package');
 const { sendEmail } = require('./emailService');
-const { getSettings } = require('./settings');
+const { getSettings, advanceFor } = require('./settings');
 const { adminEmails } = require('./authConfig');
 const {
   escapeHtml, formatDate, formatDateTime, formatMoney, bookingRef, whatsappLink, emailLayout
@@ -8,20 +8,25 @@ const {
 const { CHANNEL_LABELS } = require('./attribution');
 const { dayNumber } = require('./availability');
 const {
-  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural
+  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural, stayNameOf, roomsLabel, isRevealed, hideContacts
 } = require('./bookingInfo');
+const { STAY_REVEAL_SELECT, VEHICLE_REVEAL_SELECT, mapLinkFor, phoneDue } = require('./catalog');
+const { getClientUrl } = require('./clientUrl');
+const { reviewToken, ownerReplyToken } = require('./signedLinks');
 const {
   paymentsOf, amountPaid, balanceDue, METHOD_LABELS, ensureInvoiceNumber, invoiceFileName
 } = require('./payments');
 const { invoicePdf } = require('./invoice');
 
+// Loads the stay's private details too: what a guest sees of them is decided per email
+// (the address only once confirmed), and only the team's emails show the owner.
 const BOOKING_EMAIL_POPULATE = [
   { path: 'userId', select: 'name email phone' },
   { path: 'tourPackageId', select: 'title duration' },
-  { path: 'stayId', select: 'name location' },
-  { path: 'transportationId', select: 'name type' },
+  { path: 'stayId', select: `name displayName location ${STAY_REVEAL_SELECT} +ownerName +ownerPhone +ownerWhatsapp` },
+  { path: 'transportationId', select: `name type documents ${VEHICLE_REVEAL_SELECT} +agency`, populate: { path: 'agency', select: 'name contactName phone whatsapp' } },
   { path: 'sightseeingIds', select: 'name' },
-  { path: 'sightseeingSchedule.sightseeing', select: 'name' }
+  { path: 'sightseeingSchedule.sightseeing', select: 'name slots +meetingPoint +coordinates' }
 ];
 
 const loadBooking = (packageId) => Package.findById(packageId).populate(BOOKING_EMAIL_POPULATE);
@@ -49,7 +54,10 @@ const balanceWhen = (booking) => (hasStay(booking)
   : `on or before ${formatDate(booking.checkInDate)}`);
 
 const activitiesHtml = (booking) => {
-  const list = scheduledActivities(booking).map((a) => `${escapeHtml(a.name)}${a.date ? ` (${formatDate(a.date)})` : ''}`);
+  const list = scheduledActivities(booking).map((a) => {
+    const when = [a.date && formatDate(a.date), a.time, a.private && 'private'].filter(Boolean).join(', ');
+    return `${escapeHtml(a.name)}${when ? ` (${escapeHtml(when)})` : ''}`;
+  });
   return list.length ? list.join(', ') : 'None';
 };
 
@@ -65,12 +73,17 @@ const transferHtml = (booking) => {
     + '</p>';
 };
 
-// Lines only for what was booked, so a scooter rental doesn't list "Stay: N/A".
-const tripDetailsHtml = (booking) => {
+// Lines only for what was booked, so a scooter rental doesn't list "Stay: N/A". Guests see
+// the stay's listed name until their booking is confirmed; the team sees both names.
+const tripDetailsHtml = (booking, audience = 'customer') => {
   const withStay = Boolean(booking.stayId);
   const parts = [];
   if (withStay) {
-    parts.push(`<strong>Stay:</strong> ${escapeHtml(booking.stayId.name)}${booking.stayId.location ? ` (${escapeHtml(booking.stayId.location)})` : ''}`);
+    const listedAs = audience === 'admin' && booking.stayId.displayName && booking.stayId.displayName !== booking.stayId.name
+      ? ` · listed as "${escapeHtml(booking.stayId.displayName)}"`
+      : '';
+    parts.push(`<strong>Stay:</strong> ${escapeHtml(stayNameOf(booking, audience))}${booking.stayId.location ? ` (${escapeHtml(booking.stayId.location)})` : ''}${listedAs}`);
+    if (booking.roomTypeName || booking.mealPlan) parts.push(`<strong>Room:</strong> ${escapeHtml(roomsLabel(booking))}`);
   }
   if (booking.transportationId || withStay) {
     parts.push(`<strong>Transport:</strong> ${booking.transportationId ? escapeHtml(vehicleLabel(booking)) : 'Not needed'}`);
@@ -79,7 +92,7 @@ const tripDetailsHtml = (booking) => {
     parts.push(`<strong>Experiences:</strong> ${activitiesHtml(booking)}`);
   }
   return `
-  <p><strong>Trip:</strong> ${escapeHtml(tripName(booking))}<br>
+  <p><strong>Trip:</strong> ${escapeHtml(tripName(booking, audience))}<br>
   <strong>Dates:</strong> ${datesLine(booking)}<br>
   <strong>Travellers:</strong> ${booking.numberOfPeople}${withStay ? ` · <strong>Rooms:</strong> ${booking.numberOfRooms || 1}` : ''}</p>
   ${parts.length ? `<p>${parts.join('<br>\n  ')}</p>` : ''}
@@ -87,16 +100,41 @@ const tripDetailsHtml = (booking) => {
   ${booking.specialRequests ? `<p><strong>Special requests:</strong> ${escapeHtml(booking.specialRequests)}</p>` : ''}`;
 };
 
+// Where to go, for a confirmed guest: the stay's address, map and arrival note, the front
+// desk's number from the day before check-in, where they get the vehicle and what to bring, and
+// each experience's meeting point.
+const arrivalHtml = (booking) => {
+  if (!isRevealed(booking)) return '';
+  const lines = [];
+  const stay = booking.stayId;
+  if (stay) {
+    const map = stay.mapLink || mapLinkFor(stay.coordinates);
+    if (stay.address || map) {
+      lines.push(`<strong>Address:</strong> ${escapeHtml(stay.address || stay.location || '')}${map ? ` · <a href="${escapeHtml(map)}">Open in Maps</a>` : ''}`);
+    }
+    if (stay.arrivalNote) lines.push(`<strong>Getting there:</strong> ${escapeHtml(stay.arrivalNote)}`);
+    if (stay.frontDeskPhone && phoneDue(booking)) lines.push(`<strong>Property phone:</strong> ${escapeHtml(stay.frontDeskPhone)}`);
+  }
+  const vehicle = booking.transportationId;
+  if (vehicle && vehicle.handoverNote) lines.push(`<strong>${escapeHtml(vehicle.name)}:</strong> ${escapeHtml(vehicle.handoverNote)}`);
+  if (vehicle && vehicle.documents?.length) lines.push(`<strong>Bring for the ${escapeHtml(vehicle.name)}:</strong> ${vehicle.documents.map(escapeHtml).join(', ')}`);
+  for (const activity of scheduledActivities(booking)) {
+    if (activity.meetingPoint) lines.push(`<strong>${escapeHtml(activity.name)}, meet at:</strong> ${escapeHtml(activity.meetingPoint)}`);
+  }
+  return lines.length ? `<h2 style="font-size:16px;margin:18px 0 6px">Where to go</h2><p>${lines.join('<br>')}</p>` : '';
+};
+
 const bookingType = (booking) => {
   if (booking.tourPackageId) return `Tour package: ${escapeHtml(booking.tourPackageId.title)}`;
   const items = [booking.stayId, booking.transportationId, scheduledActivities(booking).length, booking.airportPickup].filter(Boolean).length;
-  return items > 1 || booking.stayId ? 'Custom trip' : `Just ${escapeHtml(tripName(booking))}`;
+  return items > 1 || booking.stayId ? 'Custom trip' : `Just ${escapeHtml(tripName(booking, 'admin'))}`;
 };
 
 const priceRow = (label, amount) => (amount ? `<tr><td>${label}</td><td style="text-align:right">${formatMoney(amount)}</td></tr>` : '');
 const priceHtml = (pricing) => `
   <table style="width:100%;font-size:14px;border-collapse:collapse">
     ${priceRow('Stay', pricing.stayTotal)}
+    ${priceRow('Meals', pricing.mealsTotal)}
     ${priceRow('Transport', pricing.transportationTotal)}
     ${priceRow('Experiences', pricing.sightseeingTotal)}
     ${priceRow('Pickup &amp; drop', pricing.airportTransfer)}
@@ -170,6 +208,42 @@ const invoiceAttachments = async (booking) => {
   return [{ filename: invoiceFileName(booking), content, contentType: 'application/pdf' }];
 };
 
+// The message the team sends a partner on WhatsApp (the stay's owner, or with kind 'vehicle' the
+// rental agency): the request without the guest's contact details or our price, and a link to
+// answer yes or no without signing in.
+const ownerAskText = (booking, kind = 'stay') => {
+  const clientUrl = getClientUrl();
+  const vehicle = kind === 'vehicle';
+  const name = vehicle ? booking.transportationId.agency?.contactName : booking.stayId.ownerName;
+  const lines = [
+    `Hi${name ? ` ${name}` : ''}, new Travollet request #${bookingRef(booking._id)} for ${vehicle ? vehicleLabel(booking) : booking.stayId.name}:`,
+    ...(vehicle
+      ? [`Pickup ${formatDate(booking.checkInDate)}, return ${formatDate(booking.checkOutDate)} (${plural(nights(booking), 'day')})`]
+      : [
+        `${formatDate(booking.checkInDate)} to ${formatDate(booking.checkOutDate)} (${plural(nights(booking), 'night')})`,
+        `${roomsLabel(booking)}, ${plural(booking.numberOfPeople, 'guest')}`
+      ])
+  ];
+  if (booking.specialRequests) lines.push(`Guest's note: ${hideContacts(booking.specialRequests)}`);
+  const ask = vehicle ? 'Is it free?' : 'Can you host them?';
+  lines.push(clientUrl ? `${ask} Tap to answer: ${clientUrl}/owner/reply/${ownerReplyToken(booking, kind)}` : ask);
+  return lines.join('\n');
+};
+
+const askPartnerHtml = (booking, kind, label, name, phone) => {
+  if (!phone) return '';
+  const wa = whatsappLink(phone, ownerAskText(booking, kind));
+  return `<p><strong>${label}:</strong> ${escapeHtml(name || 'Not named')} · ${escapeHtml(phone)}${wa ? ` · <a href="${wa}">Ask on WhatsApp</a> (the message has a link they can answer with)` : ''}</p>`;
+};
+
+// Who the team has to ask: the stay's owner, and the agency the vehicle comes from.
+const askOwnerHtml = (booking) => {
+  const stay = booking.stayId;
+  const agency = booking.transportationId?.agency;
+  return (stay ? askPartnerHtml(booking, 'stay', 'Owner', stay.ownerName, stay.ownerWhatsapp || stay.ownerPhone) : '')
+    + (agency ? askPartnerHtml(booking, 'vehicle', 'Bike agency', [agency.name, agency.contactName].filter(Boolean).join(', '), agency.whatsapp || agency.phone) : '');
+};
+
 // New request from the website: tell the customer it is NOT confirmed yet, and tell the team.
 const sendBookingRequestEmails = safely('booking request', async (packageId) => {
   const booking = await loadBooking(packageId);
@@ -189,8 +263,9 @@ const sendBookingRequestEmails = safely('booking request', async (packageId) => 
     <h2 style="font-size:16px">Customer</h2>${adminCustomerHtml(booking)}
     <h2 style="font-size:16px">Trip</h2>
     <p><strong>Type:</strong> ${bookingType(booking)}</p>
-    ${tripDetailsHtml(booking)}
+    ${tripDetailsHtml(booking, 'admin')}
     <h2 style="font-size:16px">Price</h2>${priceHtml(booking.pricing)}
+    ${askOwnerHtml(booking)}
     <p>Check with the property or operator, contact the customer, then press <strong>Confirm</strong> in Admin → Bookings.
     The request holds ${booking.stayId ? 'the rooms' : 'the booking'} for ${hours} hours.</p>`);
 });
@@ -201,11 +276,18 @@ const sendBookingConfirmedEmail = safely('booking confirmed', async (packageId) 
   const paid = amountPaid(booking);
   const balance = balanceDue(booking);
   const attachments = await invoiceAttachments(booking);
+  const settings = await getSettings();
+  const advance = advanceFor(booking.pricing?.grandTotal, settings);
   let paymentNote = '<p>No online payment is needed. We will share how to pay (UPI or cash) when we contact you.</p>';
+  if (paid <= 0 && advance > 0) {
+    paymentNote = `<p>No online payment is needed. To secure your booking we ask for an advance of <strong>${formatMoney(advance)}</strong>, paid directly to us
+    (UPI or cash): we will share how when we contact you. The balance of ${formatMoney(Math.max(0, balance - advance))} is payable ${balanceWhen(booking)}.</p>`;
+  }
   if (paid > 0) paymentNote = balance > 0 ? `<p>The balance of <strong>${formatMoney(balance)}</strong> is payable ${balanceWhen(booking)}.</p>` : '';
   return sendToCustomer(booking, `Booking confirmed (#${bookingRef(booking._id)})`, 'Your booking is confirmed!', `
     <p>Hi ${escapeHtml(contactOf(booking).name)}, great news: your trip is confirmed.</p>
     ${tripDetailsHtml(booking)}
+    ${arrivalHtml(booking)}
     ${paymentSummaryHtml(booking)}
     ${paymentNote}
     ${attachments.length ? `<p>Your invoice <strong>${escapeHtml(booking.invoiceNumber)}</strong> is attached.</p>` : ''}
@@ -247,11 +329,24 @@ const sendTripCompletedEmail = safely('trip completed', async (packageId) => {
   const booking = await loadBooking(packageId);
   if (!booking) return false;
   const settings = await getSettings();
+  const clientUrl = getClientUrl();
+  const rateable = Boolean(booking.stayId || scheduledActivities(booking).length);
+  const rateLink = clientUrl && rateable ? `${clientUrl}/review/${reviewToken(booking)}` : '';
+  const google = settings.googleReviewUrl
+    ? `<a href="${escapeHtml(settings.googleReviewUrl)}">Leave us a Google review</a>. It helps a small local business a lot.`
+    : '';
+  let ask = '<p>We would love to hear how it went. Just reply to this email.</p>';
+  if (rateLink) {
+    ask = `<p>How was it? Rate your ${booking.stayId ? 'stay' : 'experience'} in a minute: your review helps the next travellers choose,
+      and the places you stayed and visited see what you loved.</p>
+      <p style="margin:20px 0"><a href="${escapeHtml(rateLink)}" style="background:#000;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Rate your trip</a></p>
+      ${google ? `<p>And if you have one more minute: ${google}</p>` : ''}`;
+  } else if (google) {
+    ask = `<p>Could you spare a minute to tell other travellers about it? ${google}</p>`;
+  }
   return sendToCustomer(booking, 'Thank you for travelling with us', 'Thank you for travelling with us', `
     <p>Hi ${escapeHtml(contactOf(booking).name)}, we hope you enjoyed ${escapeHtml(tripName(booking))}.</p>
-    ${settings.googleReviewUrl
-    ? `<p>Could you spare a minute to tell other travellers about it? <a href="${escapeHtml(settings.googleReviewUrl)}">Leave us a Google review</a>. It helps a small local business a lot.</p>`
-    : '<p>We would love to hear how it went. Just reply to this email.</p>'}`);
+    ${ask}`);
 });
 
 const sendRefundEmail = safely('refund', async (packageId) => {
@@ -273,10 +368,12 @@ const sendTripReminderEmail = safely('trip reminder', async (packageId, today) =
   return sendToCustomer(booking, `Your trip starts ${when} (#${ref})`, `See you ${when}!`, `
     <p>Hi ${escapeHtml(contactOf(booking).name)}, a quick reminder that your trip starts ${when}, ${formatDate(booking.checkInDate)}.</p>
     ${tripDetailsHtml(booking)}
+    ${arrivalHtml(booking)}
     <p>${balance > 0
     ? `<strong>Balance to pay:</strong> ${formatMoney(balance)}, ${balanceWhen(booking)} (UPI or cash).`
     : 'Your booking is paid in full.'}</p>
     ${hasStay(booking) ? '<p>Please carry a valid photo ID for every guest.</p>' : ''}
+    ${['bike_rental', 'scooter_rental'].includes(booking.transportationId?.type) ? '<p>The rider needs to carry the original driving licence.</p>' : ''}
     <p>If your plans change or you need directions, reply to this email or message us on WhatsApp.</p>
     <p>Booking reference: <strong>#${ref}</strong>. Have a wonderful trip!</p>`);
 });
@@ -303,7 +400,7 @@ const sendCustomerCancellationNotice = safely('cancellation notice', async (pack
   const paid = amountPaid(booking);
   return sendToAdmin(booking, `Booking #${ref} cancelled by customer`, `Booking #${ref} was cancelled by the customer`, `
     ${adminCustomerHtml(booking)}
-    ${tripDetailsHtml(booking)}
+    ${tripDetailsHtml(booking, 'admin')}
     <p><strong>Paid so far:</strong> ${paid > 0 ? `${formatMoney(paid)}. Record the refund in Admin → Bookings once you have sent it back.` : 'Nothing'}</p>
     <p>Release any rooms, vehicles or activities you reserved for this booking.</p>`);
 });
@@ -311,6 +408,9 @@ const sendCustomerCancellationNotice = safely('cancellation notice', async (pack
 module.exports = {
   BOOKING_EMAIL_POPULATE,
   loadBooking,
+  ownerAskText,
+  sendToAdmin,
+  safely,
   contactOf,
   datesLine,
   hasStay,

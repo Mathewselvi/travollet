@@ -4,6 +4,9 @@ const Sightseeing = require('../models/Sightseeing');
 const TourPackage = require('../models/TourPackage');
 const User = require('../models/User');
 const { BookingInputError, addCosts, costTimes } = require('./pricing');
+const { unitFor, stayQuote } = require('./stayRates');
+const { nightsOf } = require('./dates');
+const { publicBookingItems } = require('./catalog');
 const { normalisePhone } = require('./phone');
 const { getSettings } = require('./settings');
 const { rateLimit, clientIp } = require('./rateLimit');
@@ -49,32 +52,49 @@ const accountContact = async (user, phoneInput) => {
   return { name: user.name, email: user.email, phone };
 };
 
-// What a tour package costs us for this group: the package's own cost per person if set,
-// otherwise the stay, vehicle and experiences added up. null when something has no cost.
-const tourPackageCost = async (tourPackageId, plan, guests) => {
+// What a tour package costs us for this group, and the parts that go to the stay's owner and to
+// the vehicle's rental agency.
+// The package's own cost per person if set, otherwise the stay (with its seasons), vehicle
+// and experiences added up. null when something has no cost.
+const tourPackageCosts = async (tourPackageId, plan, guests) => {
   const pkg = await TourPackage.findById(tourPackageId).select('+costPerPerson').lean();
-  if (!pkg) return null;
-  if (typeof pkg.costPerPerson === 'number') return pkg.costPerPerson * guests;
+  if (!pkg) return { costTotal: null, stayCost: null, vehicleCost: null };
 
   const [stay, vehicle, activities] = await Promise.all([
-    pkg.stayId ? Stay.findById(pkg.stayId).select('+costPerNight').lean() : null,
+    pkg.stayId ? Stay.findById(pkg.stayId).select('+costPerNight +roomTypes.costPerNight').lean() : null,
     pkg.transportationId ? Transportation.findById(pkg.transportationId).select('+costPerDay').lean() : null,
     Sightseeing.find({ _id: { $in: pkg.sightseeingIds || [] } }).select('+costPerPerson').lean()
   ]);
-  if (pkg.stayId && !stay) return null;
+  const unit = stay ? unitFor(stay, plan.roomTypeId) : null;
+  const stayCost = unit ? stayQuote(stay, unit, nightsOf(plan.checkInDate, plan.checkOutDate), plan.rooms, guests).ownerCost : null;
+  const vehicleCost = vehicle ? costTimes(vehicle.costPerDay, plan.nights) : null;
+  if (typeof pkg.costPerPerson === 'number') return { costTotal: pkg.costPerPerson * guests, stayCost, vehicleCost };
+  if (pkg.stayId && !stay) return { costTotal: null, stayCost: null, vehicleCost };
+
   const byId = new Map(activities.map((a) => [String(a._id), a]));
-  return addCosts([
-    stay ? costTimes(stay.costPerNight, plan.nights, plan.rooms) : 0,
-    vehicle ? costTimes(vehicle.costPerDay, plan.nights) : 0,
+  const costTotal = addCosts([
+    stay ? stayCost : 0,
+    vehicle ? vehicleCost : 0,
     ...plan.schedule.map((s) => costTimes(byId.get(String(s.sightseeing))?.costPerPerson, guests))
   ]);
+  return { costTotal, stayCost, vehicleCost };
 };
 
-// Bookings as customers may see them: never with our buying price or private notes.
-const forCustomer = (booking) => {
+const tourPackageCost = async (tourPackageId, plan, guests) => (await tourPackageCosts(tourPackageId, plan, guests)).costTotal;
+
+// Never sent to customers: our buying price, private notes, and what is between us and the stay's
+// owner or the rental agency.
+const PRIVATE_BOOKING_FIELDS = [
+  'costTotal', 'stayCost', 'vehicleCost', 'adminNotes', 'reminderSentAt', 'expiryNoticeSentAt', 'ownerAskedAt', 'ownerReply',
+  'ownerPayout', 'vehicleAskedAt', 'vehicleReply', 'vehiclePayout'
+];
+
+// Bookings as customers may see them: without the private fields, and with the stay and
+// experiences as guests may see them (the exact address only once confirmed).
+const forCustomer = (booking, now = new Date()) => {
   const data = typeof booking?.toJSON === 'function' ? booking.toJSON() : { ...booking };
-  for (const field of ['costTotal', 'adminNotes', 'reminderSentAt', 'expiryNoticeSentAt']) delete data[field];
-  return data;
+  for (const field of PRIVATE_BOOKING_FIELDS) delete data[field];
+  return publicBookingItems(data, now);
 };
 
 // Requests without an account: at most 10 an hour from one connection and 5 a day for one
@@ -105,7 +125,9 @@ module.exports = {
   guestContact,
   accountContact,
   tourPackageCost,
+  tourPackageCosts,
   forCustomer,
+  PRIVATE_BOOKING_FIELDS,
   cleanSpecialRequests,
   guestRequestLimits
 };

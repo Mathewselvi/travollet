@@ -13,23 +13,30 @@ const { attributionFrom } = require('../utils/attribution');
 const {
   requestExpiry, guestContact, accountContact, forCustomer, cleanSpecialRequests, guestRequestLimits
 } = require('../utils/bookingRequest');
+const { STAY_REVEAL_SELECT, ACTIVITY_REVEAL_SELECT, VEHICLE_REVEAL_SELECT } = require('../utils/catalog');
+const { reviewToken } = require('../utils/signedLinks');
+const { autoAskOwner, sendPartnersCancelled } = require('../utils/ownerEmails');
 
 const router = express.Router();
 
 // Online payment is switched off. A customer sends a booking *request*; the team confirms
 // it by phone/WhatsApp and collects payment offline (UPI / cash on arrival).
 
+// The stay's and experiences' private details are loaded, but forCustomer only passes on what
+// the booking's guest may see now (the address once confirmed, and so on).
 const POPULATE_FULL = [
   { path: 'tourPackageId', select: 'title duration image' },
-  { path: 'stayId' },
-  { path: 'transportationId' },
-  { path: 'sightseeingIds' },
-  { path: 'sightseeingSchedule.sightseeing', select: 'name duration images pricePerPerson location' }
+  { path: 'stayId', select: STAY_REVEAL_SELECT },
+  { path: 'transportationId', select: VEHICLE_REVEAL_SELECT },
+  { path: 'sightseeingIds', select: ACTIVITY_REVEAL_SELECT },
+  { path: 'sightseeingSchedule.sightseeing', select: `name duration durationHours images pricePerPerson location slots ${ACTIVITY_REVEAL_SELECT}` }
 ];
 
 // The only trip fields a customer may set. Prices, status, payment and owner are server-side.
 const tripInput = (body) => ({
   stayId: body.stayId || undefined,
+  roomTypeId: body.roomTypeId || undefined,
+  mealPlan: body.mealPlan || undefined,
   numberOfRooms: body.numberOfRooms,
   transportationId: body.transportationId || undefined,
   vehicleCount: body.vehicleCount,
@@ -50,6 +57,7 @@ const findOwnBooking = (req, extra = {}) => {
 
 const availabilityFor = (trip, excludePackageId) => checkAvailability({
   stayId: trip.stayId,
+  roomTypeId: trip.roomTypeId,
   numberOfRooms: trip.numberOfRooms,
   transportationId: trip.transportationId,
   vehicleCount: trip.vehicleCount,
@@ -112,6 +120,7 @@ router.post('/request', optionalAuth, ...guestRequestLimits,
     });
 
     await sendBookingRequestEmails(booking._id);
+    await autoAskOwner(booking._id);
     res.status(201).json({ message: 'Booking request sent', package: forCustomer(await booking.populate(POPULATE_FULL)) });
   });
 
@@ -148,19 +157,20 @@ router.put('/:id/book', auth, async (req, res) => {
   }
 
   await sendBookingRequestEmails(requested._id);
-  res.json({ message: 'Booking request sent', package: requested });
+  await autoAskOwner(requested._id);
+  res.json({ message: 'Booking request sent', package: forCustomer(requested) });
 });
 
 
 router.get('/my-packages', auth, async (req, res) => {
   const packages = await Package.find({ userId: req.user._id })
     .populate('tourPackageId', 'title duration image')
-    .populate('stayId', 'name category pricePerNight location images')
+    .populate('stayId', 'name displayName category pricePerNight location images')
     .populate('transportationId', 'name type pricePerDay images')
     .populate('sightseeingIds', 'name pricePerPerson location images')
     .sort({ createdAt: -1 });
 
-  res.json(packages);
+  res.json(packages.map((booking) => forCustomer(booking)));
 });
 
 
@@ -185,7 +195,10 @@ router.get('/:id', auth, async (req, res) => {
   const query = findOwnBooking(req);
   const booking = query && await query.populate(POPULATE_FULL);
   if (!booking) return res.status(404).json({ message: 'Booking not found' });
-  res.json(booking);
+  const data = forCustomer(booking);
+  // A finished trip can be rated from its page, with the same link as in the thank-you email.
+  if (booking.status === 'completed') data.reviewToken = reviewToken(booking);
+  res.json(data);
 });
 
 
@@ -197,8 +210,11 @@ router.put('/:id', auth, async (req, res) => {
   }
 
   const body = req.body || {};
+  const stayChanged = 'stayId' in body && String(body.stayId || '') !== String(booking.stayId || '');
   const trip = await calculateTripPricing({
     stayId: 'stayId' in body ? body.stayId || undefined : booking.stayId,
+    roomTypeId: 'roomTypeId' in body || stayChanged ? body.roomTypeId || undefined : booking.roomTypeId,
+    mealPlan: 'mealPlan' in body || stayChanged ? body.mealPlan || undefined : booking.mealPlan,
     numberOfRooms: body.numberOfRooms ?? (booking.numberOfRooms || undefined),
     transportationId: 'transportationId' in body ? body.transportationId || undefined : booking.transportationId,
     vehicleCount: body.vehicleCount ?? booking.vehicleCount,
@@ -219,6 +235,13 @@ router.put('/:id', auth, async (req, res) => {
 
   booking.set({
     ...trip,
+    // Cleared when the new trip has none, so an old room type or meal plan can't stay behind.
+    roomTypeId: trip.roomTypeId,
+    roomTypeName: trip.roomTypeName,
+    mealPlan: trip.mealPlan,
+    stayCost: trip.stayCost,
+    vehicleCost: trip.vehicleCost,
+    costTotal: trip.costTotal,
     specialRequests: 'specialRequests' in body ? cleanSpecialRequests(body.specialRequests) : booking.specialRequests
   });
   await booking.save();
@@ -240,6 +263,7 @@ router.put('/:id/cancel', auth, async (req, res) => {
   }
 
   const teamWasHoldingIt = booking.status === 'booked' || booking.status === 'confirmed';
+  const wasConfirmed = booking.status === 'confirmed';
   booking.status = 'cancelled';
   booking.cancelledBy = 'customer';
   booking.cancelledAt = new Date();
@@ -247,6 +271,7 @@ router.put('/:id/cancel', auth, async (req, res) => {
 
   if (teamWasHoldingIt) {
     await sendCustomerCancellationNotice(booking._id);
+    await sendPartnersCancelled(booking._id, { wasConfirmed });
   }
 
   res.json({ message: 'Booking cancelled' });

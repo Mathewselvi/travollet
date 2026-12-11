@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, useSettings } from '../context/hooks';
 import GuestDetails from './GuestDetails';
 import { packageAPI, userAPI } from '../utils/api';
-import { addDaysInput, formatDate, formatMoney, nightsBetween, plural } from '../utils/format';
+import { addDaysInput, formatDate, formatMoney, mealLabel, nightsBetween, plural, slotText } from '../utils/format';
 import { isValidPhone, PHONE_HINT } from '../utils/contact';
 import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
 import { visitSource } from '../utils/visitSource';
@@ -14,10 +14,12 @@ const labelClass = 'block text-sm font-bold uppercase text-gray-500 mb-3';
 
 const range = (from, to) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 
-// Request one thing on its own for the searched dates: a stay, an experience on one day, or
-// vehicles for the whole trip. Same request as a full trip (the team confirms, nothing is paid
-// online), with or without an account.
-const RequestItemDialog = ({ type, item, search, onClose }) => {
+// Request one thing on its own for the searched dates: a stay (room type and meals), an
+// experience on one day (start time, shared or private), or vehicles for the whole trip. Same
+// request as a full trip (the team confirms, nothing is paid online), with or without an
+// account. `initial` carries choices already made on the page: { roomTypeId, mealPlan, rooms,
+// day, time, private, count }.
+const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
   const { checkIn, checkOut, guests } = search;
   const navigate = useNavigate();
   const location = useLocation();
@@ -26,9 +28,19 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
   const headingRef = useRef(null);
   const nights = nightsBetween(checkIn, checkOut);
 
-  const [rooms, setRooms] = useState(item.roomsNeeded || 1);
-  const [day, setDay] = useState(() => (item.availableDays || [])[0] || checkIn);
-  const [count, setCount] = useState(1);
+  const roomTypes = item.roomTypes || [];
+  const [roomTypeId, setRoomTypeId] = useState(() => initial.roomTypeId || item.quote?.roomTypeId || roomTypes[0]?._id || '');
+  const roomType = roomTypes.find((r) => String(r._id) === String(roomTypeId));
+  const perRoom = roomType?.maxOccupancy || item.maxOccupancy || 1;
+  const roomsNeeded = Math.max(1, Math.ceil(guests / perRoom));
+  const [rooms, setRooms] = useState(() => Math.max(initial.rooms || item.roomsNeeded || 1, roomsNeeded));
+  const [mealPlan, setMealPlan] = useState(initial.mealPlan || '');
+  const [day, setDay] = useState(() => initial.day || (item.availableDays || [])[0] || checkIn);
+  const slots = item.slots || [];
+  const [time, setTime] = useState(() => initial.time || slots[0]?.time || '');
+  const canGoPrivate = typeof item.privatePrice === 'number';
+  const [isPrivate, setPrivate] = useState(() => Boolean(item.privateOnly || (canGoPrivate && initial.private)));
+  const [count, setCount] = useState(initial.count || 1);
   const [phone, setPhone] = useState('');
   const [guest, setGuest] = useState(EMPTY_GUEST);
   const [notes, setNotes] = useState('');
@@ -36,13 +48,26 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
 
   const payload = useMemo(() => {
     if (type === 'stay') {
-      return { stayId: item._id, numberOfRooms: rooms, numberOfPeople: guests, checkInDate: checkIn, checkOutDate: checkOut };
+      return {
+        stayId: item._id,
+        roomTypeId: roomTypeId || undefined,
+        mealPlan: mealPlan || undefined,
+        numberOfRooms: rooms,
+        numberOfPeople: guests,
+        checkInDate: checkIn,
+        checkOutDate: checkOut
+      };
     }
     if (type === 'activity') {
-      return { sightseeingSchedule: [{ sightseeing: item._id, date: day }], numberOfPeople: guests, checkInDate: day, checkOutDate: addDaysInput(day, 1) };
+      return {
+        sightseeingSchedule: [{ sightseeing: item._id, date: day, time: time || undefined, private: isPrivate || undefined }],
+        numberOfPeople: guests,
+        checkInDate: day,
+        checkOutDate: addDaysInput(day, 1)
+      };
     }
     return { transportationId: item._id, vehicleCount: count, numberOfPeople: guests, checkInDate: checkIn, checkOutDate: checkOut };
-  }, [type, item._id, rooms, day, count, guests, checkIn, checkOut]);
+  }, [type, item._id, roomTypeId, mealPlan, rooms, day, time, isPrivate, count, guests, checkIn, checkOut]);
 
   // Live price from the server, the same calculation as the request.
   const priceKey = JSON.stringify(payload);
@@ -108,7 +133,14 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
     return undefined;
   };
 
-  const maxRooms = Math.min(10, item.freeRooms ?? 10);
+  const quotedType = !roomTypes.length || String(item.quote?.roomTypeId || '') === String(roomTypeId);
+  const maxRooms = Math.min(10, (quotedType ? item.freeRooms : roomType?.totalRooms) ?? 10);
+  const nightsVary = (price.data?.breakdown?.nights || []).filter((n) => n.label);
+  const changeRoomType = (id) => {
+    setRoomTypeId(id);
+    const next = roomTypes.find((r) => String(r._id) === String(id));
+    setRooms(Math.max(1, Math.ceil(guests / (next?.maxOccupancy || 1))));
+  };
   const maxVehicles = Math.min(10, item.freeCount ?? 1);
 
   return (
@@ -139,13 +171,32 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
         </div>
 
         <div className="p-6 md:p-8 space-y-6">
+          {type === 'stay' && roomTypes.length > 0 && (
+            <div>
+              <label htmlFor="request-room-type" className={labelClass}>Room</label>
+              <select id="request-room-type" value={roomTypeId} onChange={(e) => changeRoomType(e.target.value)} className={`${fieldClass} bg-white`}>
+                {roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} (sleeps {r.maxOccupancy})</option>)}
+              </select>
+            </div>
+          )}
+
           {type === 'stay' && (
             <div>
               <label htmlFor="request-rooms" className={labelClass}>Rooms</label>
               <select id="request-rooms" value={rooms} onChange={(e) => setRooms(Number(e.target.value))} className={`${fieldClass} bg-white`}>
-                {range(item.roomsNeeded || 1, Math.max(item.roomsNeeded || 1, maxRooms)).map((n) => <option key={n} value={n}>{plural(n, 'room')}</option>)}
+                {range(roomsNeeded, Math.max(roomsNeeded, maxRooms)).map((n) => <option key={n} value={n}>{plural(n, 'room')}</option>)}
               </select>
-              <p className="text-sm text-gray-400 mt-2">Sleeps {item.maxOccupancy} per room.</p>
+              <p className="text-sm text-gray-400 mt-2">Sleeps {perRoom} per room.</p>
+            </div>
+          )}
+
+          {type === 'stay' && item.mealPlans?.length > 0 && (
+            <div>
+              <label htmlFor="request-meals" className={labelClass}>Meals</label>
+              <select id="request-meals" value={mealPlan} onChange={(e) => setMealPlan(e.target.value)} className={`${fieldClass} bg-white`}>
+                <option value="">{item.breakfastIncluded ? 'Breakfast only (included)' : 'Room only'}</option>
+                {item.mealPlans.map((m) => <option key={m.plan} value={m.plan}>{mealLabel(m.plan)} (+{formatMoney(m.pricePerPerson)} a guest a night)</option>)}
+              </select>
             </div>
           )}
 
@@ -159,13 +210,36 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
             </div>
           )}
 
+          {type === 'activity' && slots.length > 0 && (
+            <div>
+              <label htmlFor="request-time" className={labelClass}>Start time</label>
+              <select id="request-time" value={time} onChange={(e) => setTime(e.target.value)} className={`${fieldClass} bg-white`}>
+                {slots.map((slot) => <option key={slot.time} value={slot.time}>{slotText(slot)}</option>)}
+              </select>
+            </div>
+          )}
+
+          {type === 'activity' && canGoPrivate && (
+            item.privateOnly ? (
+              <p className="text-sm text-gray-500">A private trip just for your group: {formatMoney(item.privatePrice)} per group{item.privateGroupSize ? ` of up to ${item.privateGroupSize}` : ''}.</p>
+            ) : (
+              <div>
+                <label htmlFor="request-private" className={labelClass}>Shared or private?</label>
+                <select id="request-private" value={isPrivate ? 'private' : 'shared'} onChange={(e) => setPrivate(e.target.value === 'private')} className={`${fieldClass} bg-white`}>
+                  <option value="shared">Shared ({formatMoney(item.pricePerPerson)} a person)</option>
+                  <option value="private">Private, just your group ({formatMoney(item.privatePrice)}{item.privateGroupSize ? ` per ${item.privateGroupSize}` : ''})</option>
+                </select>
+              </div>
+            )
+          )}
+
           {type === 'transport' && (
             <div>
               <label htmlFor="request-count" className={labelClass}>How many?</label>
               <select id="request-count" value={count} onChange={(e) => setCount(Number(e.target.value))} className={`${fieldClass} bg-white`}>
-                {range(1, Math.max(1, maxVehicles)).map((n) => <option key={n} value={n}>{n} × {item.name}</option>)}
+                {range(1, Math.max(1, maxVehicles, initial.count || 1)).map((n) => <option key={n} value={n}>{n} × {item.name}</option>)}
               </select>
-              <p className="text-sm text-gray-400 mt-2">From {formatDate(checkIn, { year: undefined })} to {formatDate(checkOut, { year: undefined })}.</p>
+              <p className="text-sm text-gray-400 mt-2">Pickup {formatDate(checkIn, { weekday: 'short', year: undefined })}, return {formatDate(checkOut, { weekday: 'short', year: undefined })}.</p>
             </div>
           )}
 
@@ -198,7 +272,7 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
               maxLength={1000}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder={type === 'transport' ? 'Pickup place, licence questions…' : 'Pickup place, elderly travellers…'}
+              placeholder={type === 'transport' ? 'Pickup time and place, licence questions…' : 'Pickup place, elderly travellers…'}
               className={fieldClass}
             />
           </div>
@@ -211,6 +285,13 @@ const RequestItemDialog = ({ type, item, search, onClose }) => {
               </span>
             </div>
             {!priceLoading && price.error && <p className="text-sm text-red-600 font-bold mb-4" role="alert">{price.error}</p>}
+            {!priceLoading && price.data && (
+              <div className="text-sm text-gray-500 space-y-1 -mt-3 mb-6">
+                {nightsVary.length > 0 && <p>Includes {nightsVary.map((n) => `${formatDate(n.date, { weekday: 'short', year: undefined })} (${n.label})`).join(', ')} at a higher rate.</p>}
+                {price.data.pricing.mealsTotal > 0 && <p>Meals included: {formatMoney(price.data.pricing.mealsTotal)}.</p>}
+                {price.data.advance > 0 && <p>Nothing is paid online. After we confirm, you pay us an advance of <strong className="text-black">{formatMoney(price.data.advance)}</strong> directly (UPI or cash).</p>}
+              </div>
+            )}
             <button
               type="submit"
               disabled={sending || priceLoading || Boolean(price.error)}

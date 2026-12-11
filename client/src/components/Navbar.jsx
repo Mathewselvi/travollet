@@ -4,6 +4,7 @@ import { ArrowRight } from 'lucide-react';
 import { useAuth, useTrip } from '../context/hooks';
 import { lockScroll, unlockScroll } from '../utils/scroll';
 import logo from '../assets/logo.png';
+import { homePath } from '../utils/authRedirect';
 
 // Pages that open with a full-width photo (or the black legal banner): the bar starts transparent with white text there.
 const PHOTO_HERO = [/^\/$/, /^\/packages$/, /^\/destinations(\/[^/]+)?$/, /^\/experiences$/, /^\/gallery$/,
@@ -37,7 +38,7 @@ const Navbar = () => {
   const light = overPhoto;
   // The home page shows the logo larger, lined up with the headline below it.
   const homeTop = overPhoto && pathname === '/';
-  const dashboardPath = user?.role === 'admin' ? '/admin' : '/dashboard';
+  const dashboardPath = homePath(user);
   // Signed in, the bar has three more items (Dashboard, the name, Logout), so it needs a wider
   // screen before the links fit in one row; below that the round menu button is used. A saved
   // sign-in being restored counts as signed in, so the bar doesn't change shape a moment later.

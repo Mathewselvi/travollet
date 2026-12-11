@@ -143,6 +143,22 @@ const AdminOverview = ({ stats, error }) => {
         <StatCard title="Tour Packages" value={stats.totalTourPackages || 0} icon="box" color="bg-gold" to="/admin/tour-packages" />
       </div>
 
+      <h2 className="text-lg font-bold text-black mb-4">Stays, Owners and Reviews</h2>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
+        <StatCard title="Owners Not Answered" value={stats.ownerRepliesWaiting || 0} icon="clock" color="bg-amber-500" to="/admin/bookings" highlight={stats.ownerRepliesWaiting > 0} />
+        <StatCard title={`Owed to Owners${stats.ownerPayoutsDueCount ? ` (${stats.ownerPayoutsDueCount})` : ''}`} value={formatMoney(stats.ownerPayoutsDue)} icon="cash" color="bg-teal-600" to="/admin/bookings" />
+        <StatCard title="Calendars to Check" value={stats.staleCalendars || 0} icon="calendar" color="bg-red-500" to="/admin/stays" highlight={stats.staleCalendars > 0} />
+        <StatCard title="Reviews This Week" value={stats.newReviews || 0} icon="star" color="bg-gold" to="/admin/reviews" />
+      </div>
+
+      <h2 className="text-lg font-bold text-black mb-4">Bikes and Agencies</h2>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
+        <StatCard title="Agencies Not Answered" value={stats.agencyRepliesWaiting || 0} icon="clock" color="bg-amber-500" to="/admin/bookings" highlight={stats.agencyRepliesWaiting > 0} />
+        <StatCard title={`Owed to Agencies${stats.agencyPayoutsDueCount ? ` (${stats.agencyPayoutsDueCount})` : ''}`} value={formatMoney(stats.agencyPayoutsDue)} icon="cash" color="bg-teal-600" to="/admin/bookings" />
+        <StatCard title="Out with Guests Today" value={stats.vehiclesOut || 0} icon="bike" color="bg-blue-600" to="/admin/agencies" />
+        <StatCard title="Bikes to Check" value={stats.staleVehicles || 0} icon="calendar" color="bg-red-500" to="/admin/agencies" highlight={stats.staleVehicles > 0} />
+      </div>
+
       <MonthMoney stats={stats} />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">

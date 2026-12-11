@@ -2,22 +2,12 @@ const Package = require('../models/Package');
 const Stay = require('../models/Stay');
 const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Calendar dates are stored as UTC midnight ('2026-12-10' → 2026-12-10T00:00:00Z), so all
-// whole-day maths uses UTC day numbers. This keeps results the same on a UTC server (Vercel)
-// and on a laptop in India.
-const dayNumber = (date) => Math.floor(new Date(date).getTime() / DAY_MS);
-const dayToDate = (day) => new Date(day * DAY_MS);
-const formatDay = (day) => dayToDate(day).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-
-// The nights a stay covers: check-in night up to, not including, check-out.
-const nightsOf = (checkIn, checkOut) => {
-  const nights = [];
-  for (let d = dayNumber(checkIn); d < dayNumber(checkOut); d += 1) nights.push(d);
-  return nights;
-};
+const VehicleHold = require('../models/VehicleHold');
+const {
+  DAY_MS, dayNumber, dayToDate, formatDay, nightsOf, monthDayOf
+} = require('./dates');
+const { roomUnits, unitFor } = require('./stayRates');
+const { guestStayName } = require('./catalog');
 
 // Bookings that hold rooms/vehicles/places: confirmed or completed trips, and requests
 // still inside their hold time. Requests sent from the old website have no hold time, so
@@ -42,58 +32,176 @@ const firstBlockedDay = (unavailableDates = [], days) => {
   return days.find((day) => blocked.has(day));
 };
 
-// Highest number of units in use on any single one of `days`.
-const peakUsage = (bookings, days, unitsOf) => {
-  let peak = 0;
-  for (const day of days) {
-    let used = 0;
-    for (const booking of bookings) {
-      if (dayNumber(booking.checkInDate) <= day && day < dayNumber(booking.checkOutDate)) used += unitsOf(booking);
-    }
-    peak = Math.max(peak, used);
-  }
-  return peak;
-};
-
-const overlappingBookings = (field, ids, start, end, excludeId) => Package.find({
+const overlappingBookings = (field, ids, start, end, excludeId, extraFields = '') => Package.find({
   [field]: { $in: ids },
   checkInDate: { $lt: end },
   checkOutDate: { $gt: start },
   ...(excludeId ? { _id: { $ne: excludeId } } : {}),
   ...holdsInventory()
-}).select(`${field} numberOfRooms vehicleCount checkInDate checkOutDate`).lean();
+}).select(`${field} numberOfRooms vehicleCount checkInDate checkOutDate ${extraFields}`).lean();
 
-// Free rooms for each stay over the given dates: { [stayId]: number }.
-const freeRoomsByStay = async (stays, checkIn, checkOut, excludeId) => {
-  const nights = nightsOf(checkIn, checkOut);
-  const bookings = await overlappingBookings('stayId', stays.map((s) => s._id), new Date(checkIn), new Date(checkOut), excludeId);
-  const free = {};
-  for (const stay of stays) {
-    if (firstBlockedDay(stay.unavailableDates, nights) !== undefined) {
-      free[stay._id] = 0;
-      continue;
-    }
-    const mine = bookings.filter((b) => String(b.stayId) === String(stay._id));
-    free[stay._id] = Math.max(0, (stay.totalRooms || 1) - peakUsage(mine, nights, (b) => b.numberOfRooms || 1));
+// ---------------------------------------------------------------------------------------
+// Stays. Rooms are counted per room type and per night. On each night we may sell the rooms
+// the calendar says are open (set by the team or by the owner), otherwise all of them; none on
+// nights the whole stay is closed.
+// ---------------------------------------------------------------------------------------
+
+const unitKeyOf = (unit) => unit.id || '';
+
+// Rooms open on each night, per room type: Map `${unitKey}|${day}` → rooms set in the calendar.
+const openOverrides = (stay) => {
+  const map = new Map();
+  for (const entry of stay.roomsOpen || []) {
+    map.set(`${entry.roomType ? String(entry.roomType) : ''}|${dayNumber(entry.date)}`, entry.rooms);
   }
-  return free;
+  return map;
 };
 
-// Free vehicles of each type over the given dates (a booking uses `vehicleCount` of them).
+const roomsOpenOn = (stay, unit, day, { overrides = openOverrides(stay), closed } = {}) => {
+  const closedDays = closed || new Set((stay.unavailableDates || []).map(dayNumber));
+  if (closedDays.has(day)) return 0;
+  const set = overrides.get(`${unitKeyOf(unit)}|${day}`);
+  return set === undefined ? unit.totalRooms : Math.max(0, Math.min(set, unit.totalRooms));
+};
+
+// Rooms taken on each night of `days` for each room type of a stay, from its bookings:
+// Map unitKey → Map day → { booked, held }. `held` are requests still waiting for an answer.
+const roomsTaken = (stay, bookings, days) => {
+  const units = roomUnits(stay);
+  const taken = new Map(units.map((unit) => [unitKeyOf(unit), new Map()]));
+  const wanted = new Set(days);
+  for (const booking of bookings) {
+    // A booking whose room type was removed counts against the first one.
+    const unit = unitFor(stay, booking.roomTypeId) || units[0];
+    const perDay = taken.get(unitKeyOf(unit));
+    const kind = booking.status === 'booked' ? 'held' : 'booked';
+    for (let day = dayNumber(booking.checkInDate); day < dayNumber(booking.checkOutDate); day += 1) {
+      if (!wanted.has(day)) continue;
+      const entry = perDay.get(day) || { booked: 0, held: 0 };
+      entry[kind] += booking.numberOfRooms || 1;
+      perDay.set(day, entry);
+    }
+  }
+  return taken;
+};
+
+const stayBookings = (stayIds, start, end, excludeId) => overlappingBookings(
+  'stayId', stayIds, start, end, excludeId, 'roomTypeId status'
+);
+
+// Free rooms of each room type for each stay over the dates (the fewest free on any night):
+// { [stayId]: [{ unit, free }] }.
+const freeRoomsByUnit = async (stays, checkIn, checkOut, excludeId) => {
+  const nights = nightsOf(checkIn, checkOut);
+  const bookings = stays.length ? await stayBookings(stays.map((s) => s._id), new Date(checkIn), new Date(checkOut), excludeId) : [];
+  const result = {};
+  for (const stay of stays) {
+    const mine = bookings.filter((b) => String(b.stayId) === String(stay._id));
+    const taken = roomsTaken(stay, mine, nights);
+    const overrides = openOverrides(stay);
+    const closed = new Set((stay.unavailableDates || []).map(dayNumber));
+    result[stay._id] = roomUnits(stay).map((unit) => {
+      let free = Infinity;
+      for (const day of nights) {
+        const used = taken.get(unitKeyOf(unit)).get(day);
+        free = Math.min(free, roomsOpenOn(stay, unit, day, { overrides, closed }) - (used ? used.booked + used.held : 0));
+      }
+      return { unit, free: Math.max(0, free === Infinity ? 0 : free) };
+    });
+  }
+  return result;
+};
+
+// Free rooms for each stay over the dates, all room types together: { [stayId]: number }.
+const freeRoomsByStay = async (stays, checkIn, checkOut, excludeId) => {
+  const byUnit = await freeRoomsByUnit(stays, checkIn, checkOut, excludeId);
+  return Object.fromEntries(Object.entries(byUnit).map(([id, units]) => [id, units.reduce((sum, u) => sum + u.free, 0)]));
+};
+
+// A month (or any days) of a stay's calendar, night by night and room type by room type:
+// how many rooms are open, booked, held by requests and still free. For the admin and owner
+// calendars and the guests' price calendar.
+const stayCalendar = async (stay, firstDay, lastDay) => {
+  const days = [];
+  for (let day = firstDay; day <= lastDay; day += 1) days.push(day);
+  const bookings = await stayBookings([stay._id], dayToDate(firstDay), dayToDate(lastDay + 1));
+  const taken = roomsTaken(stay, bookings, days);
+  const overrides = openOverrides(stay);
+  const closed = new Set((stay.unavailableDates || []).map(dayNumber));
+  const units = roomUnits(stay);
+  return days.map((day) => ({
+    day,
+    closed: closed.has(day),
+    units: units.map((unit) => {
+      const used = taken.get(unitKeyOf(unit)).get(day) || { booked: 0, held: 0 };
+      const open = roomsOpenOn(stay, unit, day, { overrides, closed });
+      const set = overrides.get(`${unitKeyOf(unit)}|${day}`);
+      return {
+        id: unit.id,
+        name: unit.name,
+        total: unit.totalRooms,
+        open,
+        custom: set !== undefined,
+        booked: used.booked,
+        held: used.held,
+        free: Math.max(0, open - used.booked - used.held)
+      };
+    })
+  }));
+};
+
+// ---------------------------------------------------------------------------------------
+// Vehicles
+// ---------------------------------------------------------------------------------------
+
+// Day by day, for each vehicle: how many there are, out with the agency's own customers or in for
+// repair (`out`), booked, on hold for requests and still free:
+// { [vehicleId]: [{ day, closed, total, out, booked, held, free }] }.
+// A vehicle is taken from the pickup day up to, not including, the return day.
+const vehicleCalendars = async (vehicles, firstDay, lastDay, excludeId) => {
+  const days = [];
+  for (let day = firstDay; day <= lastDay; day += 1) days.push(day);
+  const ids = vehicles.map((v) => v._id);
+  const start = dayToDate(firstDay);
+  const end = dayToDate(lastDay + 1);
+  const [bookings, holds] = ids.length && days.length ? await Promise.all([
+    overlappingBookings('transportationId', ids, start, end, excludeId, 'status'),
+    VehicleHold.find({ vehicle: { $in: ids }, from: { $lt: end }, to: { $gte: start } }).select('vehicle from to count').lean()
+  ]) : [[], []];
+
+  const result = {};
+  for (const vehicle of vehicles) {
+    const id = String(vehicle._id);
+    const total = vehicle.totalQuantity || 1;
+    const closedDays = new Set((vehicle.unavailableDates || []).map(dayNumber));
+    const mine = bookings.filter((b) => String(b.transportationId) === id)
+      .map((b) => ({ from: dayNumber(b.checkInDate), until: dayNumber(b.checkOutDate), count: b.vehicleCount || 1, held: b.status === 'booked' }));
+    const theirs = holds.filter((h) => String(h.vehicle) === id)
+      .map((h) => ({ from: dayNumber(h.from), until: dayNumber(h.to) + 1, count: h.count }));
+    const used = (list, day) => list.reduce((sum, b) => (b.from <= day && day < b.until ? sum + b.count : sum), 0);
+    result[id] = days.map((day) => {
+      const closed = closedDays.has(day);
+      const out = used(theirs, day);
+      const booked = used(mine.filter((b) => !b.held), day);
+      const held = used(mine.filter((b) => b.held), day);
+      return { day, closed, total, out, booked, held, free: closed ? 0 : Math.max(0, total - out - booked - held) };
+    });
+  }
+  return result;
+};
+
+// Free vehicles of each kind over the dates (the fewest free on any day): { [vehicleId]: number }.
 const freeVehicles = async (vehicles, checkIn, checkOut, excludeId) => {
   const days = nightsOf(checkIn, checkOut);
-  const bookings = await overlappingBookings('transportationId', vehicles.map((v) => v._id), new Date(checkIn), new Date(checkOut), excludeId);
-  const free = {};
-  for (const vehicle of vehicles) {
-    if (firstBlockedDay(vehicle.unavailableDates, days) !== undefined) {
-      free[vehicle._id] = 0;
-      continue;
-    }
-    const mine = bookings.filter((b) => String(b.transportationId) === String(vehicle._id));
-    free[vehicle._id] = Math.max(0, (vehicle.totalQuantity || 1) - peakUsage(mine, days, (b) => b.vehicleCount || 1));
-  }
-  return free;
+  if (!days.length) return Object.fromEntries(vehicles.map((v) => [v._id, 0]));
+  const calendars = await vehicleCalendars(vehicles, days[0], days[days.length - 1], excludeId);
+  return Object.fromEntries(Object.entries(calendars).map(([id, list]) => [id, Math.min(...list.map((d) => d.free))]));
 };
+
+// ---------------------------------------------------------------------------------------
+// Experiences. Places are counted per day, or per start time when the experience has start
+// times. A private trip takes whole groups of places (a jeep of its own takes the jeep's seats).
+// ---------------------------------------------------------------------------------------
 
 // Activities of a booking with their day. Bookings made before activities had a day
 // are counted on the day after check-in.
@@ -103,10 +211,53 @@ const scheduleOf = (booking) => {
   return (booking.sightseeingIds || []).map((id) => ({ sightseeing: id, date: dayToDate(day) }));
 };
 
-// People already booked per activity per day, as a Map of `${activityId}:${day}` → people.
-const activityLoad = async (activityIds, fromDay, toDay, excludeId) => {
-  const ids = [...new Set(activityIds.map(String))];
-  if (!ids.length) return new Map();
+// The yearly closed season a day falls in ('MM-DD' to 'MM-DD', may run over the new year).
+const closedSeasonOn = (activity, day) => {
+  const monthDay = monthDayOf(day);
+  return (activity.closedSeasons || []).find((season) => (season.from <= season.to
+    ? monthDay >= season.from && monthDay <= season.to
+    : monthDay >= season.from || monthDay <= season.to)) || null;
+};
+
+// Why an experience is not running on a day, or ''.
+const closedReason = (activity, day) => {
+  if ((activity.unavailableDates || []).some((d) => dayNumber(d) === day)) return 'Not running';
+  const season = closedSeasonOn(activity, day);
+  return season ? (season.reason || 'Closed for the season') : '';
+};
+
+const hasSlots = (activity) => Boolean(activity.slots && activity.slots.length);
+const firstSlotTime = (activity) => (hasSlots(activity) ? activity.slots[0].time : '');
+
+// The start time a booking entry uses: its own if the experience still has it, else the first.
+const slotTimeOf = (activity, time) => {
+  if (!hasSlots(activity)) return '';
+  return activity.slots.some((slot) => slot.time === time) ? time : firstSlotTime(activity);
+};
+
+const capacityOf = (activity, time) => {
+  if (!hasSlots(activity)) return activity.maxSlotsPerDay || 50;
+  return (activity.slots.find((slot) => slot.time === time) || activity.slots[0]).capacity;
+};
+
+const slotLabel = (activity, time) => {
+  const slot = hasSlots(activity) ? activity.slots.find((s) => s.time === time) : null;
+  return slot ? (slot.label ? `${slot.label}, ${slot.time}` : slot.time) : '';
+};
+
+// Places a group takes: one per person, or whole groups for a private trip.
+const placesFor = (activity, people, isPrivate) => {
+  if (!isPrivate || !activity || !activity.privateGroupSize) return people;
+  return Math.ceil(people / activity.privateGroupSize) * activity.privateGroupSize;
+};
+
+// Places already taken per experience, day and start time:
+// Map `${activityId}|${day}|${time}` → places ('' as time for experiences without start times).
+const activityLoad = async (activities, fromDay, toDay, excludeId) => {
+  const list = activities.filter((a) => a && a._id);
+  if (!list.length) return new Map();
+  const byId = new Map(list.map((a) => [String(a._id), a]));
+  const ids = [...byId.keys()];
   const from = dayToDate(fromDay);
   const until = dayToDate(toDay + 1);
 
@@ -127,18 +278,40 @@ const activityLoad = async (activityIds, fromDay, toDay, excludeId) => {
     ]
   }).select('sightseeingIds sightseeingSchedule numberOfPeople checkInDate checkOutDate').lean();
 
-  const wanted = new Set(ids);
   const load = new Map();
   for (const booking of bookings) {
     for (const entry of scheduleOf(booking)) {
-      const id = String(entry.sightseeing);
+      const activity = byId.get(String(entry.sightseeing));
       const day = dayNumber(entry.date);
-      if (!wanted.has(id) || day < fromDay || day > toDay) continue;
-      const key = `${id}:${day}`;
-      load.set(key, (load.get(key) || 0) + (booking.numberOfPeople || 0));
+      if (!activity || day < fromDay || day > toDay) continue;
+      const key = `${activity._id}|${day}|${slotTimeOf(activity, entry.time)}`;
+      load.set(key, (load.get(key) || 0) + placesFor(activity, booking.numberOfPeople || 0, entry.private));
     }
   }
   return load;
+};
+
+const placesTaken = (load, activity, day, time) => load.get(`${activity._id}|${day}|${slotTimeOf(activity, time)}`) || 0;
+
+// Places left on a day (at a start time), and why none if it is closed.
+const placesLeft = (load, activity, day, time) => {
+  const reason = closedReason(activity, day);
+  if (reason) return { left: 0, closed: reason };
+  const slot = slotTimeOf(activity, time);
+  return { left: Math.max(0, capacityOf(activity, slot) - placesTaken(load, activity, day, slot)), closed: '' };
+};
+
+// Days (YYYY-MM-DD) from `firstDay` to `lastDay` with room for `places` at some start time.
+const openDays = (load, activity, firstDay, lastDay, people, isPrivate = false) => {
+  const needed = placesFor(activity, people, isPrivate || activity.privateOnly);
+  const times = hasSlots(activity) ? activity.slots.map((s) => s.time) : [''];
+  const days = [];
+  for (let day = firstDay; day <= lastDay; day += 1) {
+    if (times.some((time) => placesLeft(load, activity, day, time).left >= needed)) {
+      days.push(dayToDate(day).toISOString().slice(0, 10));
+    }
+  }
+  return days;
 };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -147,6 +320,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // Every part is optional: a booking may be just a vehicle or just an experience.
 const checkAvailability = async ({
   stayId,
+  roomTypeId,
   numberOfRooms = 1,
   transportationId,
   vehicleCount = 1,
@@ -163,18 +337,23 @@ const checkAvailability = async ({
   if (stayId) {
     const stay = await Stay.findById(stayId).lean();
     if (!stay) return { available: false, message: 'This stay is no longer available.' };
+    const name = guestStayName(stay);
 
     const blockedNight = firstBlockedDay(stay.unavailableDates, nights);
     if (blockedNight !== undefined) {
-      return { available: false, message: `${stay.name} is not taking guests on ${formatDay(blockedNight)}.` };
+      return { available: false, message: `${name} is not taking guests on ${formatDay(blockedNight)}.` };
     }
-    const freeRooms = (await freeRoomsByStay([stay], start, end, excludePackageId))[stay._id];
+    const unit = unitFor(stay, roomTypeId);
+    if (!unit) return { available: false, message: `That room type is no longer offered at ${name}.` };
+    const units = (await freeRoomsByUnit([stay], start, end, excludePackageId))[stay._id];
+    const freeRooms = units.find((u) => u.unit.id === unit.id).free;
     if (freeRooms < numberOfRooms) {
+      const what = unit.name ? `${unit.name} at ${name}` : name;
       return {
         available: false,
         message: freeRooms > 0
-          ? `Only ${plural(freeRooms, 'room')} left at ${stay.name} for these dates.`
-          : `No rooms available at ${stay.name} for these dates.`
+          ? `Only ${plural(freeRooms, 'room')} left in ${what} for these dates.`
+          : `No rooms available in ${what} for these dates.`
       };
     }
   }
@@ -203,29 +382,32 @@ const checkAvailability = async ({
     const activities = await Sightseeing.find({ _id: { $in: ids } }).lean();
     const byId = new Map(activities.map((a) => [String(a._id), a]));
     const days = schedule.map((item) => dayNumber(item.date));
-    const load = await activityLoad(ids, Math.min(...days), Math.max(...days), excludePackageId);
+    const load = await activityLoad(activities, Math.min(...days), Math.max(...days), excludePackageId);
     const requested = new Map();
 
     for (const item of schedule) {
-      const id = String(item.sightseeing);
-      const day = dayNumber(item.date);
-      const activity = byId.get(id);
+      const activity = byId.get(String(item.sightseeing));
       if (!activity) return { available: false, message: 'One of the selected experiences is no longer available.' };
-      if ((activity.unavailableDates || []).some((d) => dayNumber(d) === day)) {
-        return { available: false, message: `${activity.name} is not running on ${formatDay(day)}.` };
+      const day = dayNumber(item.date);
+      const reason = closedReason(activity, day);
+      if (reason) {
+        return { available: false, message: `${activity.name} is not running on ${formatDay(day)}${reason !== 'Not running' ? ` (${reason})` : ''}.` };
       }
-      const key = `${id}:${day}`;
-      requested.set(key, (requested.get(key) || 0) + numberOfPeople);
-      const capacity = activity.maxSlotsPerDay || 50;
-      const booked = load.get(key) || 0;
-      if (booked + requested.get(key) > capacity) {
-        const left = Math.max(0, capacity - booked);
-        return {
-          available: false,
-          message: left
-            ? `${activity.name} has only ${plural(left, 'place')} left on ${formatDay(day)}.`
-            : `${activity.name} is full on ${formatDay(day)}.`
-        };
+      const time = slotTimeOf(activity, item.time);
+      const key = `${activity._id}|${day}|${time}`;
+      requested.set(key, (requested.get(key) || 0) + placesFor(activity, numberOfPeople, item.private));
+      const capacity = capacityOf(activity, time);
+      const taken = placesTaken(load, activity, day, time);
+      if (taken + requested.get(key) > capacity) {
+        const left = Math.max(0, capacity - taken);
+        const when = `${formatDay(day)}${time ? ` at ${time}` : ''}`;
+        let message = `${activity.name} is full on ${when}.`;
+        if (left) {
+          message = item.private
+            ? `${activity.name} has only ${plural(left, 'place')} left on ${when}: not enough for a private trip.`
+            : `${activity.name} has only ${plural(left, 'place')} left on ${when}.`;
+        }
+        return { available: false, message };
       }
     }
   }
@@ -243,9 +425,22 @@ module.exports = {
   expiredRequestFilter,
   isRequestExpired,
   firstBlockedDay,
+  openOverrides,
+  roomsOpenOn,
+  freeRoomsByUnit,
   freeRoomsByStay,
+  stayCalendar,
+  vehicleCalendars,
   freeVehicles,
   activityLoad,
+  placesLeft,
+  placesFor,
+  openDays,
+  closedReason,
+  closedSeasonOn,
+  slotTimeOf,
+  slotLabel,
+  capacityOf,
   scheduleOf,
   checkAvailability
 };

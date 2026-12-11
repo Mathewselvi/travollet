@@ -4,14 +4,14 @@ import { useAuth, useSettings } from '../context/hooks';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { packageAPI } from '../utils/api';
 import {
-  bookingDates, bookingRef, formatDate, formatDateTime, formatMoney, plural, stayLength, vehicleTypeLabel
+  bookingDates, bookingRef, formatDate, formatDateTime, formatMoney, mealLabel, plural, stayLength, timeLabel, vehicleTypeLabel
 } from '../utils/format';
 import { firstImage, handleImageError } from '../utils/images';
 import {
   bookingState, bookingTitle, canCustomerCancel, getPaymentLabel, getStatusColor, getStatusLabel, vehicleLabel
 } from '../utils/bookingStatus';
 import { cancelBookingFlow } from '../utils/bookingActions';
-import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
+import { formatPhone, isValidPhone, PHONE_HINT, telLink, whatsappLink } from '../utils/contact';
 import { toast } from '../utils/toast';
 import { amountPaid, balanceDue, downloadInvoice, hasInvoice, paymentState } from '../utils/payments';
 import { visitSource } from '../utils/visitSource';
@@ -47,6 +47,13 @@ const Card = ({ title, children }) => (
     <h3 className="text-lg font-bold mb-4 border-b border-gray-100 pb-2">{title}</h3>
     {children}
   </div>
+);
+
+const MapLink = ({ href, children = 'Open in Google Maps' }) => (
+  <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-bold text-black border-b border-black hover:text-gold hover:border-gold transition-colors">
+    {children}
+    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+  </a>
 );
 
 const PriceLine = ({ label, amount }) => (
@@ -94,6 +101,16 @@ const BookingDetailsPage = () => {
   const canCancel = canCustomerCancel(pkg) && pkg.status !== 'draft';
   const printable = ['confirmed', 'completed'].includes(pkg.status);
   const waHref = whatsappLink(settings.whatsappNumber, `Hi! About my booking ${bookingRef(pkg._id)}: ${title}, ${bookingDates(pkg)}.`);
+  const stay = pkg.stayId;
+  const revealed = ['confirmed', 'completed'].includes(pkg.status);
+  const ride = pkg.transportationId;
+  // What to have ready for a bike or cab, until the trip is over.
+  const vehicleFacts = ride && ['booked', 'confirmed'].includes(pkg.status) ? [
+    ride.documents?.length > 0 && `Bring: ${ride.documents.join(', ')}`,
+    ride.deposit > 0 && `Refundable deposit: ${formatMoney(ride.deposit)}, given in person`,
+    ride.rentalDay && `One day means ${ride.rentalDay}`
+  ].filter(Boolean) : [];
+  const gettingThere = revealed && stay && (stay.address || stay.arrivalNote || stay.mapLink || stay.frontDeskPhone);
 
   const sendRequest = async () => {
     if (needsPhone && !isValidPhone(phone)) return toast.error(`Please add your phone number: ${PHONE_HINT}.`);
@@ -186,7 +203,7 @@ const BookingDetailsPage = () => {
                   <div className="absolute bottom-4 left-6 right-6 text-white">
                     <p className="text-xs font-bold uppercase opacity-80 mb-1">Accommodation</p>
                     <h2 className="text-2xl font-bold">{pkg.stayId.name}</h2>
-                    <p className="text-sm opacity-90">{pkg.stayId.location}</p>
+                    <p className="text-sm opacity-90">{pkg.stayId.location}{pkg.stayId.listedAs ? ` · listed on our site as "${pkg.stayId.listedAs}"` : ''}</p>
                   </div>
                 </div>
               )}
@@ -195,6 +212,7 @@ const BookingDetailsPage = () => {
                   <p className="text-xs font-bold uppercase text-gray-500">Accommodation</p>
                   <p className="text-xl font-bold">{pkg.stayId.name}</p>
                   <p className="text-sm">{pkg.stayId.location}</p>
+                  {pkg.stayId.address && <p className="text-sm">{pkg.stayId.address}</p>}
                 </div>
               )}
               <div className="p-6 grid grid-cols-2 gap-4 text-sm">
@@ -211,8 +229,38 @@ const BookingDetailsPage = () => {
                   {plural(pkg.numberOfPeople, 'Guest')}
                   {pkg.stayId ? ` · ${plural(pkg.numberOfRooms || 1, 'Room')}` : ''}
                 </Fact>
+                {pkg.roomTypeName && <Fact label="Room">{pkg.roomTypeName}</Fact>}
+                {pkg.stayId && !pkg.tourPackageId && <Fact label="Meals">{mealLabel(pkg.mealPlan) || (pkg.stayId.breakfastIncluded ? 'Breakfast' : 'Room only')}</Fact>}
               </div>
             </div>
+
+            {gettingThere && (
+              <Card title="Getting There">
+                <div className="space-y-4 text-sm">
+                  {stay.address && (
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase mb-1">Address</p>
+                      <p className="text-black whitespace-pre-line">{stay.address}</p>
+                    </div>
+                  )}
+                  {stay.mapLink && <p className="no-print"><MapLink href={stay.mapLink} /></p>}
+                  {stay.arrivalNote && (
+                    <div>
+                      <p className="text-gray-500 text-xs uppercase mb-1">When you arrive</p>
+                      <p className="text-gray-700 whitespace-pre-line">{stay.arrivalNote}</p>
+                    </div>
+                  )}
+                  <div>
+                    <p className="text-gray-500 text-xs uppercase mb-1">Front desk</p>
+                    {stay.frontDeskPhone ? (
+                      <a href={telLink(stay.frontDeskPhone)} className="font-bold text-black hover:text-gold">{formatPhone(stay.frontDeskPhone)}</a>
+                    ) : (
+                      <p className="text-gray-600">{pkg.status === 'confirmed' ? 'Their number appears here the day before check-in. Until then, we are your contact for anything.' : 'Contact us for anything about this stay.'}</p>
+                    )}
+                  </div>
+                </div>
+              </Card>
+            )}
 
             {(ranged || pkg.transportationId) && (
               <Card title="Transportation">
@@ -224,6 +272,17 @@ const BookingDetailsPage = () => {
                     <div>
                       <h4 className="font-bold text-black">{vehicleLabel(pkg)}</h4>
                       <p className="text-sm text-gray-500">{vehicleTypeLabel(pkg.transportationId.type)}</p>
+                      {vehicleFacts.length > 0 && (
+                        <ul className="mt-3 space-y-1 text-sm text-gray-600">
+                          {vehicleFacts.map((fact) => <li key={fact}>{fact}</li>)}
+                        </ul>
+                      )}
+                      {pkg.transportationId.handoverNote && (
+                        <div className="mt-3 text-sm">
+                          <p className="text-gray-500 text-xs uppercase mb-1">Pickup</p>
+                          <p className="text-gray-700 whitespace-pre-line">{pkg.transportationId.handoverNote}</p>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -301,13 +360,33 @@ const BookingDetailsPage = () => {
                       <div>
                         <h4 className="font-bold text-sm text-black">{item.sightseeing.name}</h4>
                         <p className="text-xs text-gray-500">
-                          {[item.sightseeing.duration, item.date ? formatDate(item.date, { weekday: 'short' }) : 'Day to be planned'].filter(Boolean).join(' · ')}
+                          {[
+                            item.sightseeing.duration,
+                            item.date ? formatDate(item.date, { weekday: 'short' }) : 'Day to be planned',
+                            item.time ? timeLabel(item.time) : '',
+                            item.private ? 'Private' : ''
+                          ].filter(Boolean).join(' · ')}
                         </p>
+                        {item.sightseeing.meetingPoint && <p className="text-xs text-gray-700 mt-1">Meet at: {item.sightseeing.meetingPoint}</p>}
+                        {item.sightseeing.mapLink && <p className="mt-1 no-print"><MapLink href={item.sightseeing.mapLink}>Map</MapLink></p>}
                       </div>
                     </div>
                   ))}
                 </div>
               </Card>
+            )}
+
+            {pkg.reviewToken && (
+              <div className="no-print bg-black text-white rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <p className="text-gold text-xs font-bold uppercase tracking-[0.2em] mb-1">How was it?</p>
+                  <p className="text-lg font-serif font-bold">Rate your {pkg.stayId ? 'stay' : 'trip'} in a minute</p>
+                  <p className="text-sm text-gray-400">Your review helps the next travellers choose.</p>
+                </div>
+                <Link to={`/review/${pkg.reviewToken}`} className="px-6 py-3 border-2 border-white text-white text-sm font-bold uppercase tracking-widest hover:bg-gold hover:border-gold hover:text-black transition-all duration-300 whitespace-nowrap text-center">
+                  Rate Your Trip
+                </Link>
+              </div>
             )}
 
             {pkg.specialRequests && (

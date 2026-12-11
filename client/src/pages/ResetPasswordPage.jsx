@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/hooks';
 import AuthLayout, { AuthButton, AuthError, AuthField, AuthHeading } from '../components/AuthLayout';
 import { toast } from '../utils/toast';
+import { homePath } from '../utils/authRedirect';
 import usePageMeta from '../utils/usePageMeta';
 
 const MIN_PASSWORD = 8;
@@ -10,6 +11,8 @@ const MIN_PASSWORD = 8;
 const ResetPasswordPage = () => {
   usePageMeta('Choose a new password');
   const { token } = useParams();
+  // Owners we invite get this link to set their first password.
+  const welcomeOwner = useSearchParams()[0].get('welcome') === 'owner';
   const { resetPassword } = useAuth();
   const navigate = useNavigate();
   const [password, setPassword] = useState('');
@@ -26,8 +29,8 @@ const ResetPasswordPage = () => {
     const result = await resetPassword(token, password);
     setSaving(false);
     if (!result.success) return setError(result.error);
-    toast.success('Password changed. You are now signed in.');
-    navigate(result.data.user.role === 'admin' ? '/admin' : '/dashboard', { replace: true });
+    toast.success(welcomeOwner ? 'Password saved. Welcome to your owner portal!' : 'Password changed. You are now signed in.');
+    navigate(homePath(result.data.user), { replace: true });
     return undefined;
   };
 
@@ -35,10 +38,12 @@ const ResetPasswordPage = () => {
     <AuthLayout
       imageKey="login_hero_bg"
       fallbackImage="https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1500&q=80"
-      heading="Almost Done"
-      text="Choose a new password. You'll be signed in straight away and signed out everywhere else."
+      heading={welcomeOwner ? 'Welcome to Travollet' : 'Almost Done'}
+      text={welcomeOwner
+        ? 'Choose a password for your owner portal: keep your calendar up to date and answer our requests in a tap.'
+        : "Choose a new password. You'll be signed in straight away and signed out everywhere else."}
     >
-      <AuthHeading title="Choose a New Password" subtitle={`At least ${MIN_PASSWORD} characters.`} />
+      <AuthHeading title={welcomeOwner ? 'Choose Your Password' : 'Choose a New Password'} subtitle={`At least ${MIN_PASSWORD} characters.`} />
       {error && (
         <AuthError>
           {error}

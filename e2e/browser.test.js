@@ -736,14 +736,352 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     if (asked > 2) throw new Error(`asked for the missing stay ${asked} times`);
     await apage.getByRole('link', { name: /Back to Stays/ }).first().click();
   });
-  await step(apage, 'block dates on a stay', async () => {
-    await apage.locator('tr', { hasText: 'Cloud Nine Villa' }).getByRole('button', { name: 'Block dates for Cloud Nine Villa' }).click();
-    await apage.getByLabel('Start Date').fill(dayInput(60));
-    await apage.getByLabel('End Date (Optional)').fill(dayInput(62));
-    await apage.getByRole('button', { name: 'Block Dates', exact: true }).click();
-    await expectText(apage, 'Blocked dates saved');
-    await apage.getByRole('button', { name: 'Done' }).click();
+  await step(apage, 'the stay calendar: close nights for the whole stay', async () => {
+    await apage.locator('tr', { hasText: 'Cloud Nine Villa' }).getByRole('button', { name: 'Calendar for Cloud Nine Villa' }).click();
+    const calendar = apage.getByRole('dialog', { name: 'Calendar' });
+    await calendar.getByLabel('First night').fill(dayInput(60));
+    await calendar.getByLabel('Last night').fill(dayInput(62));
+    await calendar.getByRole('button', { name: 'Close these nights' }).click();
+    await expectText(apage, 'Calendar saved');
+    await calendar.getByRole('button', { name: 'Done' }).click();
   });
+
+  // ---------------------------------------------------------------- stay owners
+  const ownerMail = 'ravi.owner@test.invalid';
+  const mails = () => JSON.parse(fs.readFileSync(path.join(OUTPUT, 'emails.json'), 'utf8'));
+  const linkIn = (html, pattern) => (new RegExp(`href="(${pattern})"`).exec(html || '') || [])[1]?.replace(/&amp;/g, '&');
+  await step(apage, 'add a stay owner: they get an invitation to choose a password', async () => {
+    await apage.getByRole('link', { name: 'Owners' }).click();
+    await apage.getByRole('heading', { name: 'Stay Owners' }).waitFor();
+    await apage.getByRole('button', { name: 'Add Owner' }).click();
+    const form = apage.getByRole('dialog');
+    await form.getByLabel('Name *').fill('Ravi Kumar');
+    await form.getByLabel('Email *').fill(ownerMail);
+    await form.getByLabel('Cloud Nine Villa').check();
+    await form.getByRole('button', { name: 'Add & Send Invitation' }).click();
+    await form.waitFor({ state: 'hidden' });
+    await expectText(apage.locator('li', { hasText: 'Ravi Kumar' }), 'Invited');
+    if (!linkIn(mails().reverse().find((e) => e.to === ownerMail)?.html, '[^"]*/reset-password/[^"]+')) throw new Error('the invitation has no link');
+  });
+  const ownerSite = await newContext(browser);
+  const opage = await ownerSite.newPage();
+  watch(opage, 'owner');
+  await step(opage, 'the owner chooses a password from the invitation and lands in the owner portal', async () => {
+    await opage.goto(linkIn(mails().reverse().find((e) => e.to === ownerMail).html, '[^"]*/reset-password/[^"]+'));
+    await opage.getByRole('heading', { name: 'Choose Your Password' }).waitFor();
+    await opage.getByLabel('New Password', { exact: true }).fill('owner-portal-pass');
+    await opage.getByLabel('Confirm New Password').fill('owner-portal-pass');
+    await opage.getByRole('button', { name: 'Save New Password' }).click();
+    await opage.waitForURL(/\/owner$/);
+    await opage.getByRole('heading', { name: 'Hello, Ravi' }).waitFor();
+    await opage.getByRole('heading', { name: 'Cloud Nine Villa' }).waitFor();
+  });
+  await step(opage, 'the owner closes two nights and says the calendar is right', async () => {
+    await opage.getByLabel('First night').fill(dayInput(100));
+    await opage.getByLabel('Last night').fill(dayInput(101));
+    await opage.getByRole('button', { name: 'Close these nights' }).click();
+    await expectText(opage, 'Calendar saved');
+    await opage.getByRole('button', { name: 'Mark as checked today' }).click();
+    await expectText(opage, 'Guests now see that your calendar was checked today');
+    await expectText(opage, 'Last updated today by you');
+    await opage.screenshot({ path: path.join(SHOTS, 'owner-portal.png'), fullPage: true });
+  });
+  const guestSite = await newContext(browser);
+  const spage = await guestSite.newPage();
+  watch(spage, 'stays guest');
+  await step(spage, 'Stays page with dates: the price for the nights, filters, a saved heart and a request from the card', async () => {
+    await spage.goto(BASE + '/stays');
+    await spage.getByRole('heading', { name: 'Munnar Stays' }).waitFor();
+    await spage.getByLabel('Check-in', { exact: true }).fill(dayInput(90));
+    await spage.getByLabel('Check-out', { exact: true }).fill(dayInput(92));
+    await spage.getByLabel('Guests', { exact: true }).selectOption('2');
+    await spage.getByRole('button', { name: 'Check Dates' }).click();
+    await spage.waitForURL(/\/stays\?checkIn=/);
+    const villa = spage.locator('div.group', { hasText: 'Cloud Nine Villa' }).first();
+    // 9,500 a night × 2 nights × 1 room
+    await expectText(villa, '₹19,000 for 2 nights');
+    await spage.getByRole('button', { name: 'Luxury', exact: true }).click();
+    await spage.waitForTimeout(300);
+    if (await spage.locator('div.group', { hasText: 'Tea Valley Homestay' }).count()) throw new Error('the Luxury filter still shows a basic stay');
+    await villa.getByRole('button', { name: 'Save Cloud Nine Villa' }).click();
+    await expectText(spage, 'Saved Cloud Nine Villa');
+    await spage.getByRole('button', { name: /Saved \(1\)/ }).waitFor();
+    await spage.screenshot({ path: path.join(SHOTS, 'stays-with-dates.png'), fullPage: true });
+    await villa.getByRole('button', { name: /^Request\s*:\s*Cloud Nine Villa/ }).click();
+    const dialog = spage.getByRole('dialog');
+    await expectText(dialog, '₹19,000');
+    await fillGuest(dialog, 'Anil Menon', '98950 33333', 'anil@test.invalid');
+    await dialog.getByRole('button', { name: 'Send Request' }).click();
+    await spage.waitForURL(/\/booking-success\//);
+    await expectText(spage, 'Cloud Nine Villa');
+  });
+  await step(spage, 'stay page: the calendar shows the nights the owner closed, and the card prices the chosen dates', async () => {
+    await spage.goto(`${BASE}/stays/${stays.find((s) => s.name === 'Cloud Nine Villa')._id}`);
+    await spage.getByRole('button', { name: /^Check-in/ }).click();
+    const calendar = spage.getByRole('dialog', { name: 'Check Availability' });
+    await expectText(calendar, 'Tap your check-in day.');
+    const dayName = (date) => spage.evaluate((d) => new Date(d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }), date);
+    const day = async (offset) => calendar.getByRole('button', { name: new RegExp(`^${await dayName(dayInput(offset))}`) });
+    const [from, closed, to] = [await day(98), await day(101), await day(100)];
+    for (let i = 0; i < 6 && !(await from.isVisible()); i += 1) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await calendar.getByRole('button', { name: /from ₹9,500 a room/ }).first().waitFor();
+    if (!(await closed.isVisible())) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await calendar.getByRole('button', { name: new RegExp(`^${await dayName(dayInput(101))}, full`) }).waitFor();
+    if (await closed.isEnabled()) throw new Error('a night the owner closed can be chosen');
+    if (!(await from.isVisible())) await calendar.getByRole('button', { name: 'Previous month' }).click();
+    await from.click();
+    await expectText(calendar, 'is full, so check out by then.');
+    // Guests can leave on the morning of a closed night.
+    if (!(await to.isVisible())) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await to.click();
+    await expectText(calendar, '2 nights:');
+    await spage.screenshot({ path: path.join(SHOTS, 'stay-calendar.png') });
+    await calendar.getByRole('button', { name: 'Done' }).click();
+    const card = spage.locator('#booking-card');
+    await expectText(card, 'Available for your dates');
+    await expectText(card, '₹19,000');
+    await card.getByRole('button', { name: 'Request to Book' }).click();
+    await spage.getByRole('dialog', { name: 'Cloud Nine Villa' }).waitFor();
+    await spage.keyboard.press('Escape');
+    await spage.evaluate(() => window.scrollTo(0, 0));
+    await spage.waitForTimeout(500);
+    await spage.screenshot({ path: path.join(SHOTS, 'stay-page.png'), fullPage: true });
+  });
+  let ownerAsk = null;
+  await step(apage, 'the team asks the owner by email, without the guest\'s contact details', async () => {
+    await apage.getByRole('link', { name: /^Bookings/ }).click();
+    await showBookings('requests');
+    await bookingRow('Anil Menon').first().getByRole('button', { name: 'View Details' }).click();
+    const details = apage.getByRole('dialog', { name: 'Booking Details' });
+    await details.getByRole('button', { name: 'Ask by Email' }).click();
+    await expectText(apage, 'Asked Ravi Kumar by email.');
+    ownerAsk = mails().reverse().find((e) => e.to.includes(ownerMail) && /^Can you host\?/.test(e.subject));
+    if (!ownerAsk) throw new Error('the owner was not emailed');
+    if (/98950|anil@test\.invalid|₹19,000/.test(ownerAsk.html)) throw new Error('the owner email shows the guest\'s contact or price');
+    await details.getByLabel('Close').first().click();
+  });
+  await step(opage, 'the owner taps Yes in the email: no sign-in, and the team sees the answer', async () => {
+    const link = linkIn(ownerAsk?.html, '[^"]*/owner/reply/[^"?]+\\?answer=yes');
+    if (!link) throw new Error('no Yes link in the owner email');
+    const fresh = await newContext(browser);
+    const lpage = await fresh.newPage();
+    watch(lpage, 'owner link');
+    await lpage.goto(link);
+    await lpage.getByRole('heading', { name: 'Can You Take These Guests?' }).waitFor();
+    await expectText(lpage, 'Waiting for you');
+    if (await lpage.getByText('Anil').count()) throw new Error('the guest\'s name shows before the booking is confirmed');
+    await lpage.getByRole('button', { name: 'Yes, we have rooms' }).click();
+    await expectText(lpage, 'We will confirm the guest');
+    await fresh.close();
+    await apage.reload();
+    await expectText(bookingRow('Anil Menon').first(), 'Owner: Yes, can host');
+  });
+  let reviewLink = '';
+  await step(apage, 'confirm and complete the owner\'s booking: the owner sees the guest\'s first name, the guest gets a review link', async () => {
+    await bookingRow('Anil Menon').first().getByRole('button', { name: 'Mark Confirmed' }).click();
+    await expectText(apage, 'Confirmed. The customer has been emailed.');
+    await opage.reload();
+    await opage.getByRole('tab', { name: 'Guests' }).click();
+    await expectText(opage, 'Guest: Anil M.');
+    await showBookings('confirmed');
+    await bookingRow('Anil Menon').first().getByRole('button', { name: 'Mark Completed' }).click();
+    await apage.getByRole('button', { name: 'Mark completed', exact: true }).click();
+    await expectText(apage, 'Marked as completed');
+    reviewLink = linkIn(mails().reverse().find((e) => e.to === 'anil@test.invalid' && /\/review\//.test(e.html))?.html, '[^"]*/review/[^"]+');
+    if (!reviewLink) throw new Error('no review link in the trip-completed email');
+    await showBookings('requests');
+  });
+  await step(spage, 'the guest rates the stay from the email and the review shows on the stay page', async () => {
+    await spage.goto(reviewLink);
+    await spage.getByRole('heading', { name: 'How Was Your Trip?' }).waitFor();
+    await spage.getByLabel('Who did you travel with?').selectOption('couple');
+    await spage.getByRole('button', { name: '5 stars for Cloud Nine Villa' }).click();
+    await spage.getByLabel(/What should the next guests know/).fill('Waking up above the clouds was magical.');
+    await spage.getByRole('button', { name: 'Send My Review' }).click();
+    await expectText(spage, 'Your review is published');
+    await spage.goto(`${BASE}/stays/${stays.find((s) => s.name === 'Cloud Nine Villa')._id}`);
+    await spage.getByRole('heading', { name: 'Guest Reviews' }).waitFor();
+    await expectText(spage, 'Waking up above the clouds was magical.');
+  });
+  await guestSite.close();
+  await ownerSite.close();
+
+  // ---------------------------------------------------------------- bike rental agencies
+  const agencyMail = 'biju.bikes@test.invalid';
+  // Picked up on the first day, the last full day, and brought back on the third.
+  const [bikeFrom, bikeLast, bikeTo] = [dayInput(110), dayInput(111), dayInput(112)];
+  await step(apage, 'add a bike and the rental agency it comes from: the agency gets an invitation', async () => {
+    await apage.getByRole('link', { name: 'Transport', exact: true }).click();
+    await apage.getByRole('link', { name: 'Add New Vehicle' }).click();
+    await apage.getByLabel('Vehicle Name *').fill('Classic 350');
+    await apage.getByLabel('Type *').selectOption('bike_rental');
+    await apage.getByLabel('Price per Day *').fill('1400');
+    await apage.getByLabel('Your Cost per Day').fill('1000');
+    await apage.getByLabel('How Many They Have *').fill('2');
+    await apage.getByLabel('Engine (cc)').fill('349');
+    await apage.getByLabel('Gears').selectOption('manual');
+    await apage.getByLabel('Refundable Deposit').fill('3000');
+    await apage.getByRole('button', { name: 'Create Vehicle' }).click();
+    await expectText(apage, 'Vehicle saved');
+    await expectText(apage.locator('tr', { hasText: 'Classic 350' }), 'Cost ₹1,000 · Margin ₹400');
+    await apage.getByRole('link', { name: 'Bike Agencies' }).click();
+    await apage.getByRole('heading', { name: 'Bike Agencies' }).waitFor();
+    await apage.getByRole('button', { name: 'Add Agency' }).click();
+    const form = apage.getByRole('dialog', { name: 'Add a Bike Agency' });
+    await form.getByLabel('Agency Name *').fill('Hill Riders');
+    await form.getByLabel("Owner's Name").fill('Biju Thomas');
+    await form.getByLabel('Phone', { exact: true }).fill('94470 11111');
+    await form.getByLabel('Email for Their Panel').fill(agencyMail);
+    await form.getByLabel(/Activa scooter/).check();
+    await form.getByLabel(/Classic 350/).check();
+    await form.getByRole('button', { name: 'Add Agency' }).click();
+    await form.waitFor({ state: 'hidden' });
+    await apage.getByRole('heading', { name: 'Hill Riders' }).waitFor();
+    await expectText(apage, agencyMail);
+    await expectText(apage, 'Invited');
+    await apage.screenshot({ path: path.join(SHOTS, 'admin-agencies.png'), fullPage: true });
+  });
+  const agencySite = await newContext(browser);
+  const bpage = await agencySite.newPage();
+  watch(bpage, 'agency');
+  await step(bpage, 'the agency chooses a password and lands in its own bike panel', async () => {
+    await bpage.goto(linkIn(mails().reverse().find((e) => e.to === agencyMail)?.html, '[^"]*/reset-password/[^"]+'));
+    await bpage.getByRole('heading', { name: 'Choose Your Password' }).waitFor();
+    await bpage.getByLabel('New Password', { exact: true }).fill('agency-panel-pass');
+    await bpage.getByLabel('Confirm New Password').fill('agency-panel-pass');
+    await bpage.getByRole('button', { name: 'Save New Password' }).click();
+    await bpage.waitForURL(/\/owner$/);
+    await bpage.getByRole('heading', { name: 'Hello, Biju' }).waitFor();
+    await expectText(bpage, 'Bike Rental Panel');
+    await bpage.getByRole('heading', { name: 'What Is Free' }).waitFor();
+    await bpage.getByRole('tab', { name: 'Calendar' }).waitFor({ state: 'detached' });
+  });
+  await step(bpage, 'the agency notes the bikes out with its own customers and says the rest is right', async () => {
+    const book = async (bike, count, note) => {
+      await bpage.locator('table').getByRole('button', { name: new RegExp(`^${bike}\\D*\\d+$`) }).click();
+      await bpage.getByRole('heading', { name: bike }).waitFor();
+      await bpage.getByLabel('First day').fill(bikeFrom);
+      await bpage.getByLabel('Last day').fill(bikeLast);
+      await bpage.getByLabel('How many are out?').selectOption(String(count));
+      await bpage.getByLabel(/^Name or note/).fill(note);
+      await bpage.getByRole('button', { name: 'Save Booking' }).click();
+      await bpage.getByRole('button', { name: 'Save Booking', disabled: true }).waitFor();
+    };
+    await book('Classic 350', 2, 'Walk-in customer');
+    await book('Activa scooter', 4, 'College group');
+    await bpage.getByRole('button', { name: 'Yes, All This Is Right' }).click();
+    await expectText(bpage, 'marked as checked today');
+    await bpage.screenshot({ path: path.join(SHOTS, 'agency-panel.png'), fullPage: true });
+    // The same panel on a phone, where the agency will mostly open it.
+    await bpage.setViewportSize({ width: 375, height: 812 });
+    await bpage.waitForTimeout(400);
+    const width = await bpage.evaluate(() => document.documentElement.scrollWidth);
+    if (width > 375) throw new Error(`the agency panel is ${width}px wide on a phone`);
+    await bpage.screenshot({ path: path.join(SHOTS, 'agency-panel-phone.png'), fullPage: true });
+    await bpage.setViewportSize({ width: 1280, height: 900 });
+  });
+  const riderSite = await newContext(browser);
+  const rpage = await riderSite.newPage();
+  watch(rpage, 'rider');
+  const classicId = (await api('/user/transportation')).find((v) => v.name === 'Classic 350')?._id;
+  await step(rpage, 'Bikes page with dates: the price for the days, what is left, and the bike that is out', async () => {
+    await rpage.goto(BASE + '/vehicles');
+    await rpage.getByLabel('Pickup', { exact: true }).fill(bikeFrom);
+    await rpage.getByLabel('Return', { exact: true }).fill(bikeTo);
+    await rpage.getByLabel('Travellers', { exact: true }).selectOption('2');
+    await rpage.getByRole('button', { name: 'Check Dates' }).click();
+    await rpage.waitForURL(/\/vehicles\?checkIn=/);
+    const scooty = rpage.locator('div.group', { hasText: 'Activa scooter' }).first();
+    const bike = rpage.locator('div.group', { hasText: 'Classic 350' }).first();
+    await expectText(scooty, '₹1,200 for 2 days · only 1 left');
+    await expectText(bike, 'All out on your dates');
+    if (await bike.getByRole('button', { name: /^Request/ }).count()) throw new Error('a bike that is out can be requested');
+    await rpage.screenshot({ path: path.join(SHOTS, 'bikes-with-dates.png'), fullPage: true });
+    await rpage.getByRole('button', { name: 'Scooty', exact: true }).click();
+    await bike.waitFor({ state: 'detached' });
+    await scooty.getByRole('button', { name: /^Request\s*:\s*Activa scooter/ }).click();
+    const dialog = rpage.getByRole('dialog');
+    await expectText(dialog, '₹1,200');
+    await fillGuest(dialog, 'Devi Raj', '98950 44444', 'devi@test.invalid');
+    await dialog.getByRole('button', { name: 'Send Request' }).click();
+    await rpage.waitForURL(/\/booking-success\//);
+    await expectText(rpage, 'Activa scooter');
+  });
+  await step(rpage, 'bike page: the calendar shows the days it is out, and the card prices the chosen days', async () => {
+    await rpage.goto(`${BASE}/transport/${classicId}`);
+    const card = rpage.locator('#booking-card');
+    await card.getByRole('button', { name: /^Pickup/ }).click();
+    const calendar = rpage.getByRole('dialog', { name: 'Choose Your Days' });
+    await expectText(calendar, 'Tap your pickup day.');
+    const dayName = (date) => rpage.evaluate((d) => new Date(d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }), date);
+    const day = async (date, rest = '') => calendar.getByRole('button', { name: new RegExp(`^${await dayName(date)}${rest}`) });
+    const out = await day(bikeFrom, ', full');
+    for (let i = 0; i < 6 && !(await (await day(bikeFrom)).isVisible()); i += 1) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await out.waitFor();
+    if (await out.isEnabled()) throw new Error('a day the bikes are out can be chosen');
+    const pickup = await day(bikeTo, ', 2 free');
+    if (!(await (await day(bikeTo)).isVisible())) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await pickup.click();
+    const back = await day(dayInput(114));
+    if (!(await back.isVisible())) await calendar.getByRole('button', { name: 'Next month' }).click();
+    await back.click();
+    await expectText(calendar, '2 days:');
+    await rpage.screenshot({ path: path.join(SHOTS, 'bike-calendar.png') });
+    await calendar.getByRole('button', { name: 'Done' }).click();
+    await expectText(card, 'Available for your dates: only 2 left');
+    await expectText(card, '₹2,800');
+    await card.getByLabel('How many').selectOption('2');
+    await expectText(card, '₹5,600');
+    await card.getByRole('button', { name: 'Request to Book' }).click();
+    await rpage.getByRole('dialog', { name: 'Classic 350' }).waitFor();
+    await rpage.keyboard.press('Escape');
+    await rpage.evaluate(() => window.scrollTo(0, 0));
+    await rpage.waitForTimeout(500);
+    await rpage.screenshot({ path: path.join(SHOTS, 'bike-page.png'), fullPage: true });
+  });
+  let bikeAsk = null;
+  await step(apage, 'the team asks the agency by email, without the guest\'s contact details or price', async () => {
+    await apage.getByRole('link', { name: /^Bookings/ }).click();
+    await showBookings('requests');
+    await expectText(bookingRow('Devi Raj').first(), 'Agency not asked yet');
+    await bookingRow('Devi Raj').first().getByRole('button', { name: 'View Details' }).click();
+    const details = apage.getByRole('dialog', { name: 'Booking Details' });
+    await expectText(details, 'Hill Riders');
+    await details.getByRole('button', { name: 'Ask by Email' }).click();
+    await expectText(apage, 'Asked Biju Thomas by email.');
+    bikeAsk = mails().reverse().find((e) => e.to.includes(agencyMail) && /^Is it free\?/.test(e.subject));
+    if (!bikeAsk) throw new Error('the agency was not emailed');
+    if (/98950|devi@test\.invalid|₹1,200/.test(bikeAsk.html)) throw new Error('the agency email shows the guest\'s contact or price');
+    await details.getByRole('button', { name: 'Give Another Bike' }).click();
+    await details.locator('#move-vehicle option', { hasText: 'Classic 350 · Hill Riders · all out' }).waitFor({ state: 'attached' });
+    await details.getByLabel('Close').first().click();
+  });
+  await step(bpage, 'the agency taps Yes in the email: no sign-in, and the team sees the answer', async () => {
+    const link = linkIn(bikeAsk?.html, '[^"]*/owner/reply/[^"?]+\\?answer=yes');
+    if (!link) throw new Error('no Yes link in the agency email');
+    const fresh = await newContext(browser);
+    const lpage = await fresh.newPage();
+    watch(lpage, 'agency link');
+    await lpage.goto(link);
+    await lpage.getByRole('heading', { name: 'Is This Bike Free?' }).waitFor();
+    if (await lpage.getByText('Devi').count()) throw new Error('the customer\'s name shows before the booking is confirmed');
+    await lpage.getByRole('button', { name: 'Yes, we have it' }).click();
+    await lpage.getByRole('heading', { name: 'Thank You' }).waitFor();
+    await fresh.close();
+    await apage.reload();
+    await expectText(bookingRow('Devi Raj').first(), 'Agency: Yes, it is free');
+  });
+  await step(apage, 'confirm the rental: the agency sees the booking and what we pay, never the price', async () => {
+    await bookingRow('Devi Raj').first().getByRole('button', { name: 'Mark Confirmed' }).click();
+    await expectText(apage, 'Confirmed. The customer has been emailed.');
+    await bpage.reload();
+    await bpage.getByRole('tab', { name: 'Bookings' }).click();
+    await expectText(bpage, 'Customer: Devi R.');
+    await expectText(bpage, 'We pay you ₹800');
+    if (await bpage.getByText(/₹1,200|98950/).count()) throw new Error('the agency sees the guest\'s price or phone');
+  });
+  await riderSite.close();
+  await agencySite.close();
   await step(apage, 'add a destination with a pasted image link', async () => {
     await apage.getByRole('link', { name: 'Destinations' }).click();
     await apage.getByRole('link', { name: 'Add New Place' }).click();
@@ -958,7 +1296,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   const ppage = await phone.newPage();
   watch(ppage, 'phone');
   const phoneRoutes = ['/', '/packages', `/packages/${couple._id}`, `/packages/${couple._id}/book`, '/customize', '/contact', '/about',
-    `/search?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`, `/stays/${stays[0]._id}`,
+    `/search?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`, `/stays/${stays[0]._id}`, `/activity/${activities[0]._id}`,
     '/experiences', '/stays', '/vehicles', '/faq', '/privacy', '/gallery', '/login', '/register', '/destinations', '/no-such-page'];
   for (const route of phoneRoutes) {
     await step(ppage, `phone ${route}`, async () => {
@@ -1118,6 +1456,83 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
       .filter((el) => el.checkVisibility() && el.getBoundingClientRect().height < 32)
       .map((el) => el.textContent.trim() || el.id));
     if (small.length) throw new Error(`under 32px tall: ${small.join(', ')}`);
+  });
+  await step(ppage, 'phone: a stay shows its photos as slides with nothing on top of them, and its kinds of room', async () => {
+    const villa = stays.find((s) => s.name === 'Cloud Nine Villa');
+    const photos = ['/icon-512.png?1', '/icon-512.png?2', '/icon-512.png?3'];
+    const details = new RegExp(`/stays/details/${villa._id}(\\?|$)`);
+    await ppage.route(details, async (route) => {
+      const response = await route.fetch();
+      const room = { maxOccupancy: 2, totalRooms: 3, beds: '1 king bed', amenities: ['Balcony'] };
+      await route.fulfill({ response, json: { ...(await response.json()), images: photos, roomTypes: [
+        { ...room, _id: 'a'.repeat(24), name: 'Garden Room', pricePerNight: 4000, images: [photos[1], '/icon-512.png?4'] },
+        { ...room, _id: 'b'.repeat(24), name: 'Valley Suite', pricePerNight: 6000, images: [] }
+      ] } });
+    });
+    await ppage.goto(`${BASE}/stays/${villa._id}`);
+    const counter = ppage.getByRole('button', { name: /^See all 4 photos/ });
+    await counter.waitFor();
+    await ppage.waitForTimeout(600);
+    const slides = await counter.evaluate((el) => {
+      const bottom = el.getBoundingClientRect().bottom;
+      return { bottom, card: document.querySelector('#booking-card').getBoundingClientRect().top, name: document.querySelector('h1').getBoundingClientRect().top };
+    });
+    if (slides.bottom < 300 || slides.name < slides.bottom || slides.card < slides.name) throw new Error(`the photo is covered: ${JSON.stringify(slides)}`);
+    const first = Number((await counter.innerText()).split('/')[0]);
+    const finger = await touch(ppage);
+    await finger.swipe({ x: 320, y: 230 }, { x: 60, y: 230 });
+    await ppage.waitForTimeout(700);
+    const second = Number((await counter.innerText()).split('/')[0]);
+    if (second !== (first % 4) + 1) throw new Error(`a swipe went from photo ${first} to ${second}`);
+    if (await ppage.getByRole('dialog').count()) throw new Error('a swipe opened the photo viewer');
+    await finger.tap({ x: 180, y: 230 });
+    await ppage.getByRole('dialog', { name: /^Photos of Cloud Nine Villa/ }).waitFor();
+    await ppage.keyboard.press('Escape');
+    await finger.detach();
+    await ppage.getByRole('heading', { name: 'Choose Your Room' }).waitFor();
+    await ppage.getByRole('button', { name: 'Choose: Valley Suite' }).waitFor();
+    await ppage.getByRole('button', { name: 'See photos of the Garden Room' }).click();
+    await ppage.getByRole('dialog', { name: 'Photos of Cloud Nine Villa, Garden Room' }).waitFor();
+    await ppage.keyboard.press('Escape');
+    const overflow = await ppage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 1) throw new Error(`page is ${overflow}px wider than the screen`);
+    await ppage.screenshot({ path: path.join(SHOTS, 'phone-stay.png'), fullPage: true });
+    await ppage.unroute(details);
+  });
+  await step(ppage, 'phone: a sightseeing page shows the photo first, then the booking card, and the day is picked in a pop-up calendar', async () => {
+    const jeep = activities.find((a) => a.name === 'Kolukkumalai Sunrise Jeep');
+    await ppage.goto(`${BASE}/activity/${jeep._id}`);
+    const card = ppage.locator('#booking-card');
+    await card.waitFor();
+    const places = await ppage.evaluate(() => ({
+      photo: document.querySelector('[aria-roledescription="carousel"]').getBoundingClientRect().bottom,
+      name: document.querySelector('h1').getBoundingClientRect().top,
+      card: document.querySelector('#booking-card').getBoundingClientRect().top
+    }));
+    if (places.photo < 300 || places.name < places.photo || places.card < places.name || places.card > 1000) throw new Error(`wrong order on the page: ${JSON.stringify(places)}`);
+    await card.getByLabel('Travellers').selectOption('3');
+    await card.getByRole('button', { name: 'Check Availability' }).click();
+    const calendar = ppage.getByRole('dialog', { name: 'Choose Your Day' });
+    await expectText(calendar, 'Tap the day you want to go.');
+    const dayName = await ppage.evaluate((d) => new Date(d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }), dayInput(130));
+    const day = calendar.getByRole('button', { name: new RegExp(`^${dayName}`) });
+    for (let i = 0; i < 6 && !(await day.isVisible()); i += 1) await calendar.getByRole('button', { name: 'Next month' }).click();
+    if (await calendar.getByRole('button', { name: 'Done' }).isEnabled()) throw new Error('Done works before a day is chosen');
+    await day.click();
+    await ppage.screenshot({ path: path.join(SHOTS, 'phone-sightseeing-calendar.png') });
+    await calendar.getByRole('button', { name: 'Done' }).click();
+    await expectText(card, 'Available on your day');
+    await expectText(card, '₹4,500');
+    const overflow = await ppage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 1) throw new Error(`page is ${overflow}px wider than the screen`);
+    await ppage.screenshot({ path: path.join(SHOTS, 'phone-sightseeing.png'), fullPage: true });
+    await card.getByRole('button', { name: 'Request to Book' }).click();
+    const dialog = ppage.getByRole('dialog', { name: 'Kolukkumalai Sunrise Jeep' });
+    await expectText(dialog, '₹4,500');
+    await ppage.keyboard.press('Escape');
+    await card.getByRole('button', { name: 'Or add it to your trip' }).click();
+    await card.getByRole('button', { name: 'Remove from trip' }).click();
+    await card.getByRole('button', { name: 'Or add it to your trip' }).waitFor();
   });
   await step(ppage, 'phone: the planner guide sits above the price bar and steps aside at the summary', async () => {
     await ppage.goto(`${BASE}/customize?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`);

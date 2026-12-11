@@ -95,6 +95,8 @@ app.use('/api/admin', require('./routes/admin'));
 app.use('/api/user', require('./routes/user'));
 app.use('/api/packages', require('./routes/packages'));
 app.use('/api/tour-packages', require('./routes/tourPackages'));
+app.use('/api/owner', require('./routes/owner'));
+app.use('/api/reviews', require('./routes/reviews'));
 app.use('/api/chat', require('./routes/chat'));
 app.use('/api/gallery', require('./routes/gallery'));
 app.use('/api/content', require('./routes/siteContent'));

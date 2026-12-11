@@ -59,4 +59,19 @@ const adminAuth = async (req, res, next) => {
   }
 };
 
-module.exports = { auth, optionalAuth, adminAuth };
+// Stay owners, for the owner portal: their own stays only (see routes/owner.js).
+const ownerAuth = async (req, res, next) => {
+  try {
+    const result = await authenticate(req);
+    if (!result.user) return res.status(result.status).json({ message: result.message });
+    if (result.user.role !== 'owner') {
+      return res.status(403).json({ message: 'This page is for property owners who work with us.' });
+    }
+    req.user = result.user;
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = { auth, optionalAuth, adminAuth, ownerAuth };

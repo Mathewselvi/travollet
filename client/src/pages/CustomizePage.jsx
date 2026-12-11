@@ -7,8 +7,8 @@ import PlannerGuide from '../components/PlannerGuide';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { packageAPI, userAPI } from '../utils/api';
 import {
-  addDaysInput, formatDate, formatDateTime, formatMoney, fromDateTimeInput, nightsBetween, plural,
-  toDateTimeInput, todayInput, vehicleTypeLabel
+  addDaysInput, formatDate, formatDateTime, formatMoney, fromDateTimeInput, mealLabel, nightsBetween, plural,
+  slotText, toDateTimeInput, todayInput, vehicleTypeLabel
 } from '../utils/format';
 import { firstImage, handleImageError, hideBrokenImage, optimizedImage } from '../utils/images';
 import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
@@ -92,9 +92,15 @@ const initialForm = (searchParams, trip) => {
     datesConfirmed: Boolean(hasUrlDates || tripDates) && validDates(dates),
     category: urlStyle || trip.stay?.category || 'basic',
     stayId: trip.stay?._id || '',
+    // Chosen on the stay's own page.
+    roomTypeId: trip.stay?.chosenRoomTypeId || '',
+    mealPlan: trip.stay?.chosenMealPlan || '',
     transportationId: trip.transportation?._id || '',
-    vehicleCount: 1,
-    activities: trip.sightseeing.map((s) => ({ id: s._id, date: '' })),
+    vehicleCount: trip.transportation?.chosenCount || 1,
+    activities: trip.sightseeing.map((s) => {
+      const inside = s.chosenDate && dates.checkIn && dates.checkOut && s.chosenDate >= dates.checkIn && s.chosenDate <= dates.checkOut;
+      return { id: s._id, date: inside ? s.chosenDate : '', time: inside ? s.chosenTime || '' : '', private: Boolean(s.chosenPrivate) };
+    }),
     transfer: EMPTY_TRANSFER,
     specialRequests: ''
   };
@@ -104,10 +110,14 @@ const initialForm = (searchParams, trip) => {
 // The stay is optional: a trip can be just a vehicle, experiences or a pickup.
 const buildPayload = (form) => ({
   stayId: form.stayId || '',
+  roomTypeId: form.stayId && form.roomTypeId ? form.roomTypeId : undefined,
+  mealPlan: form.stayId && form.mealPlan ? form.mealPlan : undefined,
   numberOfRooms: form.stayId && form.dates.rooms ? Number(form.dates.rooms) : undefined,
   transportationId: form.transportationId || '',
   vehicleCount: form.transportationId ? Number(form.vehicleCount) || 1 : undefined,
-  sightseeingSchedule: form.activities.map((a) => ({ sightseeing: a.id, date: a.date || undefined })),
+  sightseeingSchedule: form.activities.map((a) => ({
+    sightseeing: a.id, date: a.date || undefined, time: a.date && a.time ? a.time : undefined, private: a.private || undefined
+  })),
   numberOfPeople: Number(form.dates.guests),
   checkInDate: form.dates.checkIn,
   checkOutDate: form.dates.checkOut,
@@ -134,11 +144,13 @@ const formFromBooking = (pkg) => ({
   datesConfirmed: pkg.checkInDate.slice(0, 10) >= todayInput(),
   category: STYLE_IDS.includes(pkg.stayId?.category) ? pkg.stayId.category : 'basic',
   stayId: pkg.stayId?._id || '',
+  roomTypeId: pkg.roomTypeId || '',
+  mealPlan: pkg.mealPlan || '',
   transportationId: pkg.transportationId?._id || '',
   vehicleCount: pkg.vehicleCount || 1,
   activities: (pkg.sightseeingSchedule?.length
-    ? pkg.sightseeingSchedule.map((s) => ({ id: s.sightseeing?._id || s.sightseeing, date: s.date.slice(0, 10) }))
-    : (pkg.sightseeingIds || []).map((s) => ({ id: s._id || s, date: '' }))),
+    ? pkg.sightseeingSchedule.map((s) => ({ id: s.sightseeing?._id || s.sightseeing, date: s.date.slice(0, 10), time: s.time || '', private: Boolean(s.private) }))
+    : (pkg.sightseeingIds || []).map((s) => ({ id: s._id || s, date: '', time: '', private: false }))),
   transfer: pkg.airportPickup && pkg.airportTransferDetails ? {
     enabled: true,
     vehicles: (pkg.airportTransferDetails.vehicles || []).map(({ vehicleType, count }) => ({ vehicleType, count })),
@@ -469,11 +481,12 @@ const CustomizePage = () => {
       }
       const days = activity.availableDays || [];
       const date = days.find((d) => d > prev.dates.checkIn) || days[0] || '';
-      return { ...prev, activities: [...prev.activities, { id: activity._id, date }] };
+      return { ...prev, activities: [...prev.activities, { id: activity._id, date, time: activity.slots?.[0]?.time || '', private: Boolean(activity.privateOnly) }] };
     });
   };
 
   const setActivityDay = (id, date) => update({ activities: form.activities.map((a) => (a.id === id ? { ...a, date } : a)) });
+  const setActivity = (id, changes) => update({ activities: form.activities.map((a) => (a.id === id ? { ...a, ...changes } : a)) });
 
   const changeVehicleCount = (option, delta) => {
     setForm((prev) => {
@@ -498,7 +511,7 @@ const CustomizePage = () => {
     const lines = [
       'Hi! I would like to book this trip:',
       `Dates: ${formatDate(dates.checkIn)} – ${formatDate(dates.checkOut)} (${plural(nights, 'night')}), ${plural(guests, 'traveller')}`,
-      selectedStay && `Stay: ${selectedStay.name}${price.data ? ` (${plural(price.data.numberOfRooms, 'room')})` : ''}`,
+      selectedStay && `Stay: ${selectedStay.name}${price.data ? ` (${plural(price.data.numberOfRooms, 'room')}${price.data.roomTypeName ? `, ${price.data.roomTypeName}` : ''}${price.data.mealPlan ? `, ${mealLabel(price.data.mealPlan)}` : ''})` : ''}`,
       selectedVehicle && `Transport: ${vehicleName}`,
       form.activities.length > 0 && `Experiences: ${form.activities.map((a) => `${activityById.get(a.id)?.name || 'Experience'}${a.date ? ` (${formatDate(a.date, { year: undefined })})` : ''}`).join(', ')}`,
       form.transfer.enabled && form.transfer.arrivalTime && `Pickup: ${form.transfer.pickupPoint}, ${formatDateTime(fromDateTimeInput(form.transfer.arrivalTime))}`,
@@ -774,7 +787,7 @@ const CustomizePage = () => {
                       {stayGone && (
                         <Notice>
                           The stay you picked isn&apos;t free for these dates or this group. Please choose another, or
-                          <button type="button" className="underline font-semibold" onClick={() => update({ stayId: '' })}>remove it</button>.
+                          <button type="button" className="underline font-semibold" onClick={() => update({ stayId: '', roomTypeId: '', mealPlan: '' })}>remove it</button>.
                         </Notice>
                       )}
                       {styleStays.length === 0 ? (
@@ -791,7 +804,7 @@ const CustomizePage = () => {
                                 key={stay._id}
                                 className={`group relative rounded-xl overflow-hidden bg-white border-2 transition-all duration-300 ${selected ? 'border-gold ring-2 ring-gold/20' : 'border-transparent hover:shadow-xl'}`}
                               >
-                                <button type="button" onClick={() => update({ stayId: selected ? '' : stay._id })} aria-pressed={selected} className="block w-full text-left cursor-pointer">
+                                <button type="button" onClick={() => update({ stayId: selected ? '' : stay._id, roomTypeId: selected ? '' : stay.quote?.roomTypeId || '', mealPlan: '' })} aria-pressed={selected} className="block w-full text-left cursor-pointer">
                                   <span className="block aspect-video bg-gray-200 relative overflow-hidden">
                                     <img
                                       src={firstImage(stay, 700)}
@@ -834,6 +847,31 @@ const CustomizePage = () => {
                               </div>
                             );
                           })}
+                        </div>
+                      )}
+                      {selectedStay && (selectedStay.roomTypes?.length > 0 || selectedStay.mealPlans?.length > 0) && (
+                        <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-gray-50 rounded-xl border border-gray-100">
+                          {selectedStay.roomTypes?.length > 0 && (
+                            <div>
+                              <label htmlFor="plan-room-type" className={labelClass}>Room at {selectedStay.name}</label>
+                              <select id="plan-room-type" className={fieldClass} value={form.roomTypeId || selectedStay.roomTypes[0]._id} onChange={(e) => update({ roomTypeId: e.target.value, dates: { ...form.dates, rooms: '' } })}>
+                                {selectedStay.roomTypes.map((r) => (
+                                  <option key={r._id} value={r._id} disabled={Math.ceil(guests / r.maxOccupancy) > r.totalRooms}>
+                                    {r.name} · sleeps {r.maxOccupancy} · {formatMoney(r.pricePerNight)}/night
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {selectedStay.mealPlans?.length > 0 && (
+                            <div>
+                              <label htmlFor="plan-meals" className={labelClass}>Meals</label>
+                              <select id="plan-meals" className={fieldClass} value={form.mealPlan || ''} onChange={(e) => update({ mealPlan: e.target.value })}>
+                                <option value="">{selectedStay.breakfastIncluded ? 'Breakfast only (included)' : 'Room only'}</option>
+                                {selectedStay.mealPlans.map((m) => <option key={m.plan} value={m.plan}>{mealLabel(m.plan)} (+{formatMoney(m.pricePerPerson)} a guest a night)</option>)}
+                              </select>
+                            </div>
+                          )}
                         </div>
                       )}
                     </Section>
@@ -966,7 +1004,7 @@ const CustomizePage = () => {
                                       value={chosen.date}
                                       onChange={(e) => setActivityDay(activity._id, e.target.value)}
                                       aria-label={`Day for ${activity.name}`}
-                                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-sm"
+                                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-base md:text-sm"
                                     >
                                       <option value="">Any day (we&apos;ll plan it)</option>
                                       {days.map((day) => <option key={day} value={day}>{formatDate(day, { weekday: 'short', year: undefined })}</option>)}
@@ -976,6 +1014,26 @@ const CustomizePage = () => {
                                     </select>
                                   </label>
                                 )}
+                                {chosen && chosen.date && activity.slots?.length > 0 && (
+                                  <label className="flex items-center gap-3 mt-3">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Time</span>
+                                    <select
+                                      value={chosen.time || activity.slots[0].time}
+                                      onChange={(e) => setActivity(activity._id, { time: e.target.value })}
+                                      aria-label={`Start time for ${activity.name}`}
+                                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-gray-300 text-base md:text-sm"
+                                    >
+                                      {activity.slots.map((slot) => <option key={slot.time} value={slot.time}>{slotText(slot)}</option>)}
+                                    </select>
+                                  </label>
+                                )}
+                                {chosen && typeof activity.privatePrice === 'number' && !activity.privateOnly && (
+                                  <label className="flex items-center gap-3 mt-3 text-sm cursor-pointer">
+                                    <input type="checkbox" className="w-4 h-4" checked={Boolean(chosen.private)} onChange={(e) => setActivity(activity._id, { private: e.target.checked })} />
+                                    Private for our group ({formatMoney(activity.privatePrice)}{activity.privateGroupSize ? ` per ${activity.privateGroupSize}` : ''})
+                                  </label>
+                                )}
+                                {chosen && activity.privateOnly && <p className="text-xs mt-3 text-gray-400">Private trip: {formatMoney(activity.privatePrice)} per group</p>}
                               </div>
                             );
                           })}
@@ -1179,7 +1237,8 @@ const CustomizePage = () => {
                         <div className="text-center py-4 text-red-600 text-sm">{price.error}</div>
                       ) : price.data ? (
                         <div className="space-y-2">
-                          {form.stayId && <PriceRow label="Stay Total" amount={price.data.pricing.stayTotal} />}
+                          {form.stayId && <PriceRow label={price.data.roomTypeName ? `Stay: ${price.data.roomTypeName}` : 'Stay Total'} amount={price.data.pricing.stayTotal} />}
+                          {price.data.pricing.mealsTotal > 0 && <PriceRow label={`Meals: ${mealLabel(price.data.mealPlan)}`} amount={price.data.pricing.mealsTotal} />}
                           {(form.stayId || form.transportationId) && <PriceRow label="Transport Total" amount={price.data.pricing.transportationTotal} />}
                           {(form.stayId || form.activities.length > 0) && <PriceRow label="Sightseeing" amount={price.data.pricing.sightseeingTotal} />}
                           {price.data.pricing.airportTransfer > 0 && <PriceRow label="Airport Transfer" amount={price.data.pricing.airportTransfer} />}

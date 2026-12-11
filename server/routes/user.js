@@ -5,15 +5,25 @@ const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
 const Destination = require('../models/Destination');
 const AirportTransfer = require('../models/AirportTransfer');
-const { calculateTripPricing, parseStayDates, parseGuestCount } = require('../utils/pricing');
 const {
-  freeRoomsByStay, freeVehicles, activityLoad, dayNumber, dayToDate
+  calculateTripPricing, parseStayDates, parseGuestCount, BookingInputError
+} = require('../utils/pricing');
+const {
+  freeRoomsByUnit, freeVehicles, vehicleCalendars, activityLoad, stayCalendar, placesLeft, openDays, closedReason, placesFor
 } = require('../utils/availability');
+const {
+  dayNumber, isoDay, nightsOf, monthDays, indianToday
+} = require('../utils/dates');
+const { stayQuote, nightRate, unitFor } = require('../utils/stayRates');
+const { publicStay, publicActivity, publicVehicle } = require('../utils/catalog');
+const { withRatings } = require('../utils/reviews');
+const { getSettings, advanceFor } = require('../utils/settings');
 const { rateLimit } = require('../utils/rateLimit');
 
 const router = express.Router();
 
 const CATEGORIES = ['basic', 'premium', 'luxury'];
+const MAX_CALENDAR_MONTHS_AHEAD = 18;
 
 // Optional ?checkIn&checkOut on listing pages. Bad or missing dates just mean "no date filter".
 const optionalDates = (query) => {
@@ -33,21 +43,55 @@ const optionalGuests = (value) => {
   }
 };
 
+// ?month=YYYY-MM for the calendars: from this month up to a year and a half ahead.
+const calendarMonth = (value) => {
+  const month = monthDays(value);
+  const today = indianToday();
+  if (!month || month.last < today - 31 || month.first > today + MAX_CALENDAR_MONTHS_AHEAD * 31) {
+    throw new BookingInputError('Choose a month from now until next year.');
+  }
+  return month;
+};
+
 const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const findActiveById = async (Model, id, res, label) => {
+// `select` loads private fields the public versions need (the exact position, for the rough
+// area); publicStay and publicActivity decide what is sent.
+const findActiveById = async (Model, id, res, label, select = '') => {
   if (!mongoose.isValidObjectId(id)) {
     res.status(404).json({ message: `${label} not found` });
     return null;
   }
-  const doc = await Model.findOne({ _id: id, isActive: true });
+  const doc = await Model.findOne({ _id: id, isActive: true }).select(select).lean();
   if (!doc) res.status(404).json({ message: `${label} not found` });
   return doc;
 };
 
+// Each room type of a stay for these dates and travellers: rooms needed and free, whether it
+// fits, and the price for the stay (seasons and weekends included). Cheapest first.
+const roomOptions = (stay, freeUnits, nights, guests) => freeUnits
+  .map(({ unit, free }) => {
+    const roomsNeeded = Math.ceil(guests / unit.maxOccupancy);
+    const quote = stayQuote(stay, unit, nights, roomsNeeded, guests);
+    return {
+      roomTypeId: unit.id,
+      name: unit.name,
+      maxOccupancy: unit.maxOccupancy,
+      roomsNeeded,
+      freeRooms: free,
+      fits: roomsNeeded <= unit.totalRooms,
+      available: roomsNeeded <= free,
+      total: quote.roomTotal,
+      nights: quote.nightly.map(({ day, price, label }) => ({ date: isoDay(day), price, label }))
+    };
+  })
+  .sort((a, b) => Number(b.available) - Number(a.available) || a.total - b.total);
 
-// Stays in a category ('all' for every category). With dates, each stay gets `freeRooms` and
-// `roomsNeeded` for the travellers, and stays that can't fit the group are left out.
+
+// Stays in a category ('all' for every category). With dates, each stay gets the cheapest room
+// type that fits the travellers (`quote`), `freeRooms` and `roomsNeeded`, and stays that can't
+// fit the group are left out, or with ?includeFull=1 kept with `available: false`, so guests
+// see them and can ask us for something similar.
 router.get('/stays/:category', async (req, res) => {
   const { category } = req.params;
   if (category !== 'all' && !CATEGORIES.includes(category)) {
@@ -55,20 +99,49 @@ router.get('/stays/:category', async (req, res) => {
   }
 
   const filter = { isActive: true, ...(category === 'all' ? {} : { category }) };
-  const stays = await Stay.find(filter).sort({ pricePerNight: 1 }).lean();
+  const stays = await Stay.find(filter).select('+coordinates').sort({ pricePerNight: 1 }).lean();
   const guests = optionalGuests(req.query.guests);
   const dates = optionalDates(req.query);
+  const rated = new Map((await withRatings('stay', stays.map((s) => ({ _id: s._id })))).map((r) => [String(r._id), r]));
 
-  const withRooms = stays.map((stay) => ({
-    ...stay,
-    roomsNeeded: Math.ceil(guests / Math.max(1, stay.maxOccupancy || 1))
-  }));
-  if (!dates) return res.json(withRooms);
+  const list = stays.map((stay) => {
+    const { rating, reviewCount } = rated.get(String(stay._id)) || {};
+    const unit = unitFor(stay);
+    return {
+      stay,
+      item: {
+        ...publicStay(stay),
+        rating,
+        reviewCount,
+        roomsNeeded: Math.ceil(guests / Math.max(1, stay.maxOccupancy || unit.maxOccupancy))
+      }
+    };
+  });
+  if (!dates) return res.json(list.map(({ item }) => item));
 
-  const free = await freeRoomsByStay(stays, dates.start, dates.end);
-  res.json(withRooms
-    .map((stay) => ({ ...stay, freeRooms: free[stay._id] }))
-    .filter((stay) => stay.freeRooms >= stay.roomsNeeded));
+  const nights = nightsOf(dates.start, dates.end);
+  const free = await freeRoomsByUnit(stays, dates.start, dates.end);
+  const result = [];
+  for (const { stay, item } of list) {
+    const options = roomOptions(stay, free[stay._id], nights, guests);
+    const best = options.find((o) => o.available) || options.find((o) => o.fits) || options[0];
+    const available = Boolean(best && best.available);
+    if (!available && req.query.includeFull !== '1') continue;
+    result.push({
+      ...item,
+      available,
+      roomsNeeded: best.roomsNeeded,
+      freeRooms: best.freeRooms,
+      quote: {
+        total: best.total,
+        nights: nights.length,
+        rooms: best.roomsNeeded,
+        roomTypeId: best.roomTypeId,
+        roomTypeName: best.name
+      }
+    });
+  }
+  res.json(result.sort((a, b) => Number(b.available) - Number(a.available)));
 });
 
 
@@ -85,41 +158,48 @@ router.get('/stay-categories', async (req, res) => {
 });
 
 
+// Bikes, scooters and cabs. With dates, each one gets `freeCount` (how many are free for all of
+// them) and `quote` (the price for those days); ones with none free are left out, or with
+// ?includeFull=1 kept with `available: false`.
 router.get('/transportation', async (req, res) => {
   const vehicles = await Transportation.find({ isActive: true }).sort({ pricePerDay: 1 }).lean();
+  const listed = vehicles.map((vehicle) => publicVehicle(vehicle));
   const dates = optionalDates(req.query);
-  if (!dates) return res.json(vehicles);
+  if (!dates) return res.json(listed);
 
   const free = await freeVehicles(vehicles, dates.start, dates.end);
-  res.json(vehicles.map((v) => ({ ...v, freeCount: free[v._id] })).filter((v) => v.freeCount > 0));
+  const result = listed.map((vehicle) => ({
+    ...vehicle,
+    freeCount: free[vehicle._id],
+    available: free[vehicle._id] > 0,
+    quote: { total: vehicle.pricePerDay * dates.nights, days: dates.nights }
+  }));
+  if (req.query.includeFull !== '1') return res.json(result.filter((v) => v.available));
+  res.json(result.sort((a, b) => Number(b.available) - Number(a.available)));
 });
 
 
 // Experiences. With dates, each one gets `availableDays` (YYYY-MM-DD, check-in to check-out)
-// that still have room for the travellers; experiences with no free day are left out.
+// that still have room for the travellers; experiences with no free day are left out, or with
+// ?includeFull=1 kept with `available: false`.
 router.get('/sightseeing', async (req, res) => {
-  const activities = await Sightseeing.find({ isActive: true }).sort({ pricePerPerson: 1 }).lean();
+  const activities = await Sightseeing.find({ isActive: true }).select('+coordinates').sort({ pricePerPerson: 1 }).lean();
+  const listed = await withRatings('activity', activities.map((activity) => publicActivity(activity)));
   const dates = optionalDates(req.query);
-  if (!dates) return res.json(activities);
+  if (!dates) return res.json(listed);
 
   const guests = optionalGuests(req.query.guests);
   const firstDay = dayNumber(dates.start);
   const lastDay = dayNumber(dates.end);
-  const load = await activityLoad(activities.map((a) => a._id), firstDay, lastDay);
+  const load = await activityLoad(activities, firstDay, lastDay);
 
   const result = [];
-  for (const activity of activities) {
-    const blocked = new Set((activity.unavailableDates || []).map(dayNumber));
-    const capacity = activity.maxSlotsPerDay || 50;
-    const availableDays = [];
-    for (let day = firstDay; day <= lastDay; day += 1) {
-      if (blocked.has(day)) continue;
-      if ((load.get(`${activity._id}:${day}`) || 0) + guests > capacity) continue;
-      availableDays.push(dayToDate(day).toISOString().slice(0, 10));
-    }
-    if (availableDays.length) result.push({ ...activity, availableDays });
-  }
-  res.json(result);
+  activities.forEach((activity, index) => {
+    const availableDays = openDays(load, activity, firstDay, lastDay, guests);
+    if (availableDays.length) result.push({ ...listed[index], availableDays, available: true });
+    else if (req.query.includeFull === '1') result.push({ ...listed[index], availableDays, available: false });
+  });
+  res.json(result.sort((a, b) => Number(b.available) - Number(a.available)));
 });
 
 
@@ -137,37 +217,150 @@ router.get('/destinations/:id', async (req, res) => {
   const experiences = await Sightseeing.find({
     isActive: true,
     $or: [{ location: pattern }, { name: pattern }, { description: pattern }]
-  }).limit(6);
-  res.json({ destination, experiences });
+  }).select('+coordinates').limit(6).lean();
+  res.json({ destination, experiences: experiences.map((activity) => publicActivity(activity)) });
 });
 
 
 router.get('/stays/details/:id', async (req, res) => {
+  const stay = await findActiveById(Stay, req.params.id, res, 'Stay', '+coordinates');
+  if (!stay) return;
+  const [rated] = await withRatings('stay', [publicStay(stay)]);
+  res.json(rated);
+});
+
+
+// The room types of a stay for dates and travellers, with what is free and the price of each.
+router.get('/stays/details/:id/rooms', async (req, res) => {
   const stay = await findActiveById(Stay, req.params.id, res, 'Stay');
-  if (stay) res.json(stay);
+  if (!stay) return;
+  const dates = parseStayDates(req.query.checkIn, req.query.checkOut);
+  const guests = parseGuestCount(req.query.guests || 1);
+  const free = await freeRoomsByUnit([stay], dates.start, dates.end);
+  res.json({
+    nights: dates.nights,
+    guests,
+    options: roomOptions(stay, free[stay._id], nightsOf(dates.start, dates.end), guests)
+  });
+});
+
+
+// A month of a stay's nights for the guests' price calendar: each night's lowest room price
+// (with seasons and weekends) and whether any room is free. ?guests leaves out room types
+// that are too small for the group.
+router.get('/stays/details/:id/calendar', async (req, res) => {
+  const stay = await findActiveById(Stay, req.params.id, res, 'Stay');
+  if (!stay) return;
+  const { first, last } = calendarMonth(req.query.month);
+  const guests = optionalGuests(req.query.guests);
+  const today = indianToday();
+  const calendar = await stayCalendar(stay, first, last);
+  res.json({
+    month: req.query.month,
+    updatedAt: stay.availabilityUpdatedAt || null,
+    days: calendar.map(({ day, closed, units }) => {
+      const past = day < today;
+      const options = units
+        .map((u) => ({ ...u, needed: Math.ceil(guests / unitFor(stay, u.id).maxOccupancy) }))
+        .filter((u) => u.needed <= u.total);
+      const open = options.filter((u) => u.free >= u.needed);
+      const prices = (open.length ? open : options).map((u) => nightRate(stay, unitFor(stay, u.id), day));
+      const cheapest = prices.length ? prices.reduce((a, b) => (b.price < a.price ? b : a)) : null;
+      return {
+        date: isoDay(day),
+        available: !past && !closed && open.length > 0,
+        // A few rooms left: worth booking soon.
+        fewLeft: !past && open.length > 0 && open.every((u) => u.free - u.needed < 1),
+        price: cheapest ? cheapest.price : null,
+        label: cheapest ? cheapest.label : ''
+      };
+    })
+  });
 });
 
 
 router.get('/transportation/details/:id', async (req, res) => {
-  const vehicle = await findActiveById(Transportation, req.params.id, res, 'Transportation');
-  if (vehicle) res.json(vehicle);
+  const vehicle = await findActiveById(Transportation, req.params.id, res, 'Vehicle');
+  if (!vehicle) return;
+  const dates = optionalDates(req.query);
+  if (!dates) return res.json(publicVehicle(vehicle));
+  const free = await freeVehicles([vehicle], dates.start, dates.end);
+  res.json({ ...publicVehicle(vehicle), freeCount: free[vehicle._id], available: free[vehicle._id] > 0 });
+});
+
+
+// A month of a vehicle for the guests' calendar: how many are free each day. ?count=2 asks for
+// days when that many are free together.
+router.get('/transportation/details/:id/calendar', async (req, res) => {
+  const vehicle = await findActiveById(Transportation, req.params.id, res, 'Vehicle');
+  if (!vehicle) return;
+  const { first, last } = calendarMonth(req.query.month);
+  const count = Math.min(10, Math.max(1, Math.floor(Number(req.query.count)) || 1));
+  const today = indianToday();
+  const calendar = (await vehicleCalendars([vehicle], first, last))[vehicle._id];
+  res.json({
+    month: req.query.month,
+    updatedAt: vehicle.availabilityUpdatedAt || null,
+    days: calendar.map(({ day, free }) => ({
+      date: isoDay(day),
+      available: day >= today && free >= count,
+      free: day >= today ? free : 0
+    }))
+  });
 });
 
 
 router.get('/sightseeing/details/:id', async (req, res) => {
-  const activity = await findActiveById(Sightseeing, req.params.id, res, 'Experience');
-  if (activity) res.json(activity);
+  const activity = await findActiveById(Sightseeing, req.params.id, res, 'Experience', '+coordinates');
+  if (!activity) return;
+  const [rated] = await withRatings('activity', [publicActivity(activity)]);
+  res.json(rated);
 });
 
 
-// Live price preview for the Customize page and the single-item request form. Same
-// calculation as booking, so the preview always matches what is saved. Every part is
-// optional, but at least one must be chosen. Never returns our buying price.
+// A month of an experience for the guests' calendar: places left on each day, per start time
+// when it has start times, and why it is closed (the season, a day off).
+router.get('/sightseeing/details/:id/calendar', async (req, res) => {
+  const activity = await findActiveById(Sightseeing, req.params.id, res, 'Experience');
+  if (!activity) return;
+  const { first, last } = calendarMonth(req.query.month);
+  const guests = optionalGuests(req.query.guests);
+  const isPrivate = activity.privateOnly || req.query.private === '1';
+  const needed = placesFor(activity, guests, isPrivate);
+  const today = indianToday();
+  const load = await activityLoad([activity], first, last);
+  const times = activity.slots && activity.slots.length ? activity.slots : [{ time: '' }];
+
+  const days = [];
+  for (let day = first; day <= last; day += 1) {
+    const reason = closedReason(activity, day);
+    const slots = times.map((slot) => {
+      const { left } = placesLeft(load, activity, day, slot.time);
+      return { time: slot.time || undefined, label: slot.label || undefined, left, available: day >= today && !reason && left >= needed };
+    });
+    days.push({
+      date: isoDay(day),
+      closed: reason || undefined,
+      available: slots.some((s) => s.available),
+      slots: activity.slots && activity.slots.length ? slots : undefined,
+      left: slots.reduce((sum, s) => sum + s.left, 0)
+    });
+  }
+  res.json({ month: req.query.month, needed, days });
+});
+
+
+// Live price preview for the Customize page, the stay and experience pages and the request
+// form. Same calculation as booking, so the preview always matches what is saved. Every part
+// is optional, but at least one must be chosen. Never returns our buying price. `advance` is
+// what the guest pays to secure the booking once we confirm.
 router.post('/calculate-price',
   rateLimit({ name: 'price', windowMs: 60 * 1000, max: 120 }),
   async (req, res) => {
     const trip = await calculateTripPricing({
       stayId: req.body.stayId || undefined,
+      roomTypeId: req.body.roomTypeId || undefined,
+      mealPlan: req.body.mealPlan || undefined,
       numberOfRooms: req.body.numberOfRooms,
       transportationId: req.body.transportationId || undefined,
       vehicleCount: req.body.vehicleCount,
@@ -184,7 +377,13 @@ router.post('/calculate-price',
       pricing: trip.pricing,
       numberOfNights: trip.numberOfDays,
       numberOfRooms: trip.numberOfRooms,
-      vehicleCount: trip.vehicleCount
+      vehicleCount: trip.vehicleCount,
+      roomTypeId: trip.roomTypeId,
+      roomTypeName: trip.roomTypeName,
+      mealPlan: trip.mealPlan,
+      sightseeingSchedule: trip.sightseeingSchedule,
+      breakdown: trip.breakdown,
+      advance: advanceFor(trip.pricing.grandTotal, await getSettings())
     });
   });
 

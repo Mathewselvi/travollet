@@ -26,7 +26,9 @@ const SECTIONS = [
     fields: [
       { name: 'instagramUrl', label: 'Instagram link', type: 'url', placeholder: 'https://instagram.com/...' },
       { name: 'facebookUrl', label: 'Facebook link', type: 'url', placeholder: 'https://facebook.com/...' },
-      { name: 'googleReviewUrl', label: 'Google review link', type: 'url', placeholder: 'https://g.page/r/.../review', hint: 'Sent to customers after their trip is marked completed.', full: true }
+      { name: 'googleReviewUrl', label: 'Google review link', type: 'url', placeholder: 'https://g.page/r/.../review', hint: 'Sent to customers after their trip is marked completed.', full: true },
+      { name: 'googleRating', label: 'Your Google rating', type: 'number', step: '0.1', min: 0, max: 5, placeholder: 'e.g. 4.8', hint: 'Shown on the website next to the Google link. Leave empty to hide it.' },
+      { name: 'googleReviewCount', label: 'Number of Google reviews', type: 'number', step: '1', min: 0, placeholder: 'e.g. 126' }
     ]
   }
 ];
@@ -41,7 +43,14 @@ const SettingsForm = ({ initial }) => {
     event.preventDefault();
     setSaving(true);
     try {
-      await adminAPI.saveSettings({ ...values, requestHoldHours: Number(values.requestHoldHours) });
+      await adminAPI.saveSettings({
+        ...values,
+        requestHoldHours: Number(values.requestHoldHours),
+        advancePercent: Number(values.advancePercent ?? 30),
+        googleRating: values.googleRating === '' || values.googleRating === null || values.googleRating === undefined ? null : Number(values.googleRating),
+        googleReviewCount: values.googleReviewCount === '' || values.googleReviewCount === null || values.googleReviewCount === undefined ? null : Number(values.googleReviewCount),
+        autoAskOwners: Boolean(values.autoAskOwners)
+      });
       await refreshSettings();
       toast.success('Settings saved. The website now shows your details.');
     } catch (error) {
@@ -60,7 +69,7 @@ const SettingsForm = ({ initial }) => {
             {section.fields.map((f) => (
               <div key={f.name} className={f.full ? 'md:col-span-2' : ''}>
                 <label htmlFor={`setting-${f.name}`} className={LABEL}>{f.label}</label>
-                <input id={`setting-${f.name}`} type={f.type || 'text'} className={INPUT} value={values[f.name] || ''} placeholder={f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
+                <input id={`setting-${f.name}`} type={f.type || 'text'} step={f.step} min={f.min} max={f.max} className={INPUT} value={values[f.name] ?? ''} placeholder={f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
                 {f.hint && <p className="mt-1 text-xs text-gray-400">{f.hint}</p>}
               </div>
             ))}
@@ -88,6 +97,26 @@ const SettingsForm = ({ initial }) => {
           <input id="setting-hold" type="number" min="1" max="336" className={INPUT} value={values.requestHoldHours ?? 48} onChange={(e) => set('requestHoldHours', e.target.value)} />
         </div>
         <p className="mt-1 text-xs text-gray-400">A new request keeps the rooms reserved this long while you confirm it.</p>
+
+        <div className="max-w-xs mt-6">
+          <label htmlFor="setting-advance" className={LABEL}>Advance to confirm (%)</label>
+          <input id="setting-advance" type="number" min="0" max="100" step="1" className={INPUT} value={values.advancePercent ?? 30} onChange={(e) => set('advancePercent', e.target.value)} />
+        </div>
+        <p className="mt-1 text-xs text-gray-400">
+          Guests see this before they request and pay it to you directly (UPI or cash) once you confirm, rounded up to the next ₹100. Nothing
+          is paid on the website. Keep it at or above your margin, so your commission is safe even if a guest pays the rest at the property.
+        </p>
+
+        <label className="flex items-start gap-3 cursor-pointer mt-6">
+          <input type="checkbox" className="h-5 w-5 mt-0.5 rounded border-gray-300 shrink-0" checked={Boolean(values.autoAskOwners)} onChange={(e) => set('autoAskOwners', e.target.checked)} />
+          <span>
+            <span className="text-gray-900 font-bold block text-sm">Ask owners and bike agencies straight away</span>
+            <span className="text-gray-500 text-sm">
+              New requests are emailed to the stay&apos;s owner or the bike&apos;s agency (if they have a login) with Yes / No buttons. Guests&apos; phone
+              numbers, emails and your prices are never included. Leave off to ask them yourself from each booking.
+            </span>
+          </span>
+        </label>
       </div>
 
       <div className="flex justify-end pt-6 border-t border-gray-100">

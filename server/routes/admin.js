@@ -13,17 +13,35 @@ const Settings = require('../models/Settings');
 const Enquiry = require('../models/Enquiry');
 const Subscriber = require('../models/Subscriber');
 const Message = require('../models/Message');
+const Review = require('../models/Review');
+const Agency = require('../models/Agency');
+const VehicleHold = require('../models/VehicleHold');
 const { cloudinary, UPLOAD_FOLDER, ALLOWED_FORMATS, VIDEO_FORMATS, VIDEO_EAGER } = require('../config/cloudinary');
 const {
-  checkAvailability, scheduleOf, dayNumber, dayToDate, DAY_MS, expiredRequestFilter
+  checkAvailability, scheduleOf, dayNumber, dayToDate, DAY_MS, expiredRequestFilter, stayCalendar, freeVehicles, holdsInventory
 } = require('../utils/availability');
+const { isoDay, monthDays, indianToday } = require('../utils/dates');
+const { roomUnits } = require('../utils/stayRates');
+const { parseCoordinates } = require('../utils/catalog');
+const {
+  parseCalendarChange, applyCalendarChange, calendarClashes, confirmCalendar
+} = require('../utils/calendarChanges');
+const { ownerReplyToken } = require('../utils/signedLinks');
+const {
+  sendOwnerRequestEmail, sendPartnersConfirmed, sendPartnersCancelled, sendVehicleReleased, sendVehicleConfirmed, sendOwnerPayoutEmail,
+  sendOwnerInvite, ownersOf, agencyAccounts
+} = require('../utils/ownerEmails');
+const { PARTS, PARTNER_FIELDS, partKind } = require('../utils/partners');
+const agencyRoutes = require('./adminAgencies');
+const { inviteLink, INVITE_DAYS } = require('../utils/invites');
+const { roomsLabel } = require('../utils/bookingInfo');
 const {
   calculateTripPricing, parseGuestCount, parseStartDate, BookingInputError
 } = require('../utils/pricing');
 const { planPackage } = require('../utils/packagePlan');
 const {
   loadBooking, contactOf, sendBookingConfirmedEmail, sendBookingCancelledEmail, sendTripCompletedEmail, sendRefundEmail,
-  sendPaymentReceivedEmail
+  sendPaymentReceivedEmail, ownerAskText
 } = require('../utils/bookingEmails');
 const {
   METHOD_LABELS, round2, indianDay, amountPaid, balanceDue, parsePaidOn, parseAmount, ensureInvoiceNumber, invoiceFileName
@@ -31,11 +49,13 @@ const {
 const { invoicePdf } = require('../utils/invoice');
 const { lastDailyRun } = require('../utils/dailyEmails');
 const { normalisePhone } = require('../utils/phone');
-const { getSettings, clearSettingsCache } = require('../utils/settings');
+const { getSettings, clearSettingsCache, advanceFor } = require('../utils/settings');
 const { channelFrom, CHANNELS } = require('../utils/attribution');
-const { requestExpiry, tourPackageCost, EMAIL_PATTERN } = require('../utils/bookingRequest');
+const { requestExpiry, tourPackageCosts, EMAIL_PATTERN } = require('../utils/bookingRequest');
 const { emailStatus, deliverEmail } = require('../utils/emailService');
-const { emailLayout, escapeHtml, formatMoney } = require('../utils/emailTemplates');
+const {
+  emailLayout, escapeHtml, formatMoney, whatsappLink
+} = require('../utils/emailTemplates');
 const { adminEmails, googleClientId } = require('../utils/authConfig');
 const { getClientUrl } = require('../utils/clientUrl');
 const { rateLimit } = require('../utils/rateLimit');
@@ -63,14 +83,108 @@ const pick = (body, fields, refFields = []) => {
   return data;
 };
 
+// Private details only admins see: buying prices, the exact location, owners and operators.
+const STAY_PRIVATE = '+costPerNight +roomTypes.costPerNight +mealPlans.costPerPerson +address +mapLink +coordinates '
+  + '+arrivalNote +frontDeskPhone +ownerName +ownerPhone +ownerWhatsapp +payoutDetails';
+const VEHICLE_PRIVATE = '+costPerDay +agency +handoverNote';
+const ACTIVITY_PRIVATE = '+costPerPerson +privateCost +meetingPoint +coordinates +operatorName +operatorPhone';
+
+const optionalPhone = (data, field, label) => {
+  if (!(field in data)) return;
+  const raw = String(data[field] || '').trim();
+  if (!raw) {
+    data[field] = undefined;
+    return;
+  }
+  const phone = normalisePhone(raw);
+  if (!phone) throw new BookingInputError(`${label} does not look right. Add the country code if outside India.`);
+  data[field] = phone;
+};
+
+// "10.0889, 77.0595" or a Google Maps link → { lat, lng }. Taken from the map link when no
+// position is typed.
+const prepareLocation = (data) => {
+  if ('coordinates' in data) {
+    const empty = data.coordinates === null || data.coordinates === '' || data.coordinates === undefined;
+    const point = empty ? null : parseCoordinates(data.coordinates);
+    if (!empty && !point) throw new BookingInputError('Location must be "latitude, longitude" (for example 10.0889, 77.0595) or a Google Maps link.');
+    data.coordinates = point || undefined;
+  }
+  if (data.mapLink && !data.coordinates) {
+    const point = parseCoordinates(data.mapLink);
+    if (point) data.coordinates = point;
+  }
+  if (data.mapLink && !/^https?:\/\/\S+$/i.test(String(data.mapLink).trim())) throw new BookingInputError('The map link must start with https://');
+};
+
+const prepareStay = async (data, doc) => {
+  optionalPhone(data, 'ownerPhone', "The owner's phone");
+  optionalPhone(data, 'ownerWhatsapp', "The owner's WhatsApp number");
+  optionalPhone(data, 'frontDeskPhone', 'The front desk phone');
+  prepareLocation(data);
+  for (const season of Array.isArray(data.seasons) ? data.seasons : []) {
+    if (season && season.from && season.to && new Date(season.to) < new Date(season.from)) {
+      throw new BookingInputError(`The season "${season.label || ''}" ends before it starts.`);
+    }
+  }
+  if (Array.isArray(data.mealPlans)) {
+    const plans = data.mealPlans.map((m) => m && m.plan);
+    if (new Set(plans).size !== plans.length) throw new BookingInputError('Each meal plan can be added once.');
+  }
+  // A room type that upcoming guests have booked can't be removed: set its rooms to 0 in the
+  // calendar instead, or wait until they have stayed.
+  if (doc && Array.isArray(data.roomTypes)) {
+    const kept = new Set(data.roomTypes.filter((r) => r && r._id).map((r) => String(r._id)));
+    const removed = (doc.roomTypes || []).filter((r) => !kept.has(String(r._id)));
+    if (removed.length) {
+      const booked = await Package.findOne({
+        stayId: doc._id,
+        roomTypeId: { $in: removed.map((r) => r._id) },
+        checkOutDate: { $gte: dayToDate(indianToday()) },
+        ...holdsInventory()
+      }).select('roomTypeName');
+      if (booked) {
+        throw new BookingInputError(`"${booked.roomTypeName || 'That room'}" has upcoming bookings, so it can't be removed. Close its rooms in the calendar instead.`);
+      }
+    }
+  }
+};
+
+const prepareActivity = async (data, doc) => {
+  optionalPhone(data, 'operatorPhone', "The operator's phone");
+  prepareLocation(data);
+  if (Array.isArray(data.slots)) {
+    data.slots = data.slots.filter(Boolean).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    const times = data.slots.map((slot) => slot.time);
+    if (new Set(times).size !== times.length) throw new BookingInputError('Each start time can be added once.');
+  }
+  const privateOnly = 'privateOnly' in data ? data.privateOnly : doc?.privateOnly;
+  const privatePrice = 'privatePrice' in data ? data.privatePrice : doc?.privatePrice;
+  if (privateOnly && (privatePrice === null || privatePrice === undefined || privatePrice === '')) {
+    throw new BookingInputError('Set the private trip price, or untick "Private trips only".');
+  }
+};
+
+const prepareVehicle = async (data) => {
+  if (data.agency && (!isId(data.agency) || !await Agency.exists({ _id: data.agency }))) throw new BookingInputError('Choose the rental agency from the list.');
+};
+
 const RESOURCES = [
   {
     path: 'stays',
     Model: Stay,
     label: 'Stay',
     sort: { createdAt: -1 },
-    select: '+costPerNight',
-    fields: ['name', 'category', 'pricePerNight', 'costPerNight', 'maxOccupancy', 'amenities', 'images', 'location', 'description', 'isActive', 'totalRooms', 'unavailableDates'],
+    select: STAY_PRIVATE,
+    fields: [
+      'name', 'displayName', 'category', 'propertyType', 'pricePerNight', 'costPerNight', 'maxOccupancy', 'amenities',
+      'images', 'location', 'distanceKm', 'driveMinutes', 'description', 'isActive', 'totalRooms', 'unavailableDates',
+      'roomTypes', 'mealPlans', 'breakfastIncluded', 'weekendPercent', 'seasons', 'checkInTime', 'checkOutTime', 'view',
+      'heater', 'hotWater', 'roadAccess', 'mobileSignal', 'wifi', 'houseRules', 'childPolicy', 'teamNote', 'headsUp',
+      'lastVisitedOn', 'address', 'mapLink', 'coordinates', 'arrivalNote', 'frontDeskPhone', 'ownerName', 'ownerPhone',
+      'ownerWhatsapp', 'payoutDetails'
+    ],
+    prepare: prepareStay,
     inUse: (id) => Package.exists({ stayId: id }).then((p) => p || TourPackage.exists({ stayId: id }))
   },
   {
@@ -78,17 +192,32 @@ const RESOURCES = [
     Model: Transportation,
     label: 'Vehicle',
     sort: { createdAt: -1 },
-    select: '+costPerDay',
-    fields: ['type', 'name', 'pricePerDay', 'costPerDay', 'description', 'features', 'images', 'isActive', 'totalQuantity', 'unavailableDates'],
-    inUse: (id) => Package.exists({ transportationId: id }).then((p) => p || TourPackage.exists({ transportationId: id }))
+    populate: [{ path: 'agency', select: 'name' }],
+    select: VEHICLE_PRIVATE,
+    fields: [
+      'type', 'name', 'pricePerDay', 'costPerDay', 'description', 'features', 'images', 'isActive', 'totalQuantity',
+      'engineCc', 'gear', 'seats', 'helmets', 'kmPerDay', 'extraKmPrice', 'deposit', 'fuelNote', 'rentalDay', 'handover',
+      'minAge', 'documents', 'teamNote', 'headsUp', 'lastVisitedOn', 'agency', 'handoverNote', 'unavailableDates'
+    ],
+    refFields: ['agency'],
+    prepare: prepareVehicle,
+    inUse: (id) => Package.exists({ transportationId: id }).then((p) => p || TourPackage.exists({ transportationId: id })),
+    removed: (id) => VehicleHold.deleteMany({ vehicle: id })
   },
   {
     path: 'sightseeing',
     Model: Sightseeing,
     label: 'Experience',
     sort: { createdAt: -1 },
-    select: '+costPerPerson',
-    fields: ['name', 'pricePerPerson', 'costPerPerson', 'duration', 'description', 'location', 'images', 'highlights', 'included', 'isActive', 'maxSlotsPerDay', 'unavailableDates'],
+    select: ACTIVITY_PRIVATE,
+    fields: [
+      'name', 'pricePerPerson', 'costPerPerson', 'duration', 'durationHours', 'description', 'location', 'images',
+      'highlights', 'included', 'notIncluded', 'isActive', 'maxSlotsPerDay', 'unavailableDates', 'slots', 'privatePrice',
+      'privateCost', 'privateGroupSize', 'privateOnly', 'timeline', 'difficulty', 'minAge', 'notSuitableFor',
+      'whatToBring', 'hotelPickup', 'pickupNote', 'rainPlan', 'bestTime', 'closedSeasons', 'teamNote', 'headsUp',
+      'lastVisitedOn', 'meetingPoint', 'coordinates', 'operatorName', 'operatorPhone'
+    ],
+    prepare: prepareActivity,
     inUse: (id) => Package.exists({ $or: [{ sightseeingIds: id }, { 'sightseeingSchedule.sightseeing': id }] })
       .then((p) => p || TourPackage.exists({ sightseeingIds: id }))
   },
@@ -124,7 +253,9 @@ const RESOURCES = [
 ];
 
 for (const resource of RESOURCES) {
-  const { path, Model, label, fields, refFields, populate, sort, inUse, select = '' } = resource;
+  const {
+    path, Model, label, fields, refFields, populate, sort, inUse, select = '', prepare, removed
+  } = resource;
 
   router.get(`/${path}`, async (req, res) => {
     let query = Model.find().select(select).sort(sort);
@@ -140,15 +271,23 @@ for (const resource of RESOURCES) {
   });
 
   router.post(`/${path}`, async (req, res) => {
-    const doc = await Model.create(pick(req.body, fields, refFields));
-    res.status(201).json({ message: `${label} added`, item: doc });
+    const data = pick(req.body, fields, refFields);
+    if (prepare) await prepare(data, null);
+    const created = await Model.create(data);
+    res.status(201).json({ message: `${label} added`, item: await Model.findById(created._id).select(select) });
   });
 
+  // Loads, changes and saves, so the model's own checks run (a stay's room types set its
+  // "from" price and number of rooms).
   router.put(`/${path}/:id`, async (req, res) => {
     if (!isId(req.params.id)) return notFound(res, label);
-    const doc = await Model.findByIdAndUpdate(req.params.id, pick(req.body, fields, refFields), { returnDocument: 'after', runValidators: true }).select(select);
+    const doc = await Model.findById(req.params.id).select(select);
     if (!doc) return notFound(res, label);
-    res.json({ message: `${label} updated`, item: doc });
+    const data = pick(req.body, fields, refFields);
+    if (prepare) await prepare(data, doc);
+    doc.set(data);
+    await doc.save();
+    res.json({ message: `${label} updated`, item: await Model.findById(doc._id).select(select) });
   });
 
   router.delete(`/${path}/:id`, async (req, res) => {
@@ -165,6 +304,7 @@ for (const resource of RESOURCES) {
       });
     }
     await doc.deleteOne();
+    if (removed) await removed(doc._id);
     res.json({ message: `${label} deleted` });
   });
 }
@@ -260,6 +400,17 @@ const sourcesThisMonth = (monthStart) => Package.aggregate([
   { $sort: { requests: -1, value: -1 } }
 ]).then((rows) => rows.map(({ _id, ...row }) => ({ channel: _id, ...row })));
 
+// Partners (stay owners or rental agencies) we asked about a request, with no answer yet.
+const unansweredPartners = (kind, now) => Package.countDocuments({
+  status: 'booked', requestExpiresAt: { $gt: now }, [PARTS[kind].askedAt]: { $exists: true }, [PARTS[kind].reply]: { $exists: false }
+});
+
+// What we owe partners for trips that have started.
+const owedToPartners = (kind, today, extra = {}) => Package.aggregate([
+  { $match: { status: { $in: CONFIRMED }, checkInDate: { $lte: today }, [PARTS[kind].payout]: { $exists: false }, [PARTS[kind].cost]: { $gt: 0 }, ...extra } },
+  { $group: { _id: null, total: { $sum: `$${PARTS[kind].cost}` }, count: { $sum: 1 } } }
+]).then(firstRow);
+
 router.get('/dashboard', async (req, res) => {
   const now = new Date();
   const today = dayToDate(dayNumber(now));
@@ -271,7 +422,7 @@ router.get('/dashboard', async (req, res) => {
   const [
     pendingRequests, expiredRequests, upcomingConfirmed, arrivalsThisWeek, unpaid, paidThisMonth,
     newEnquiries, unreadMessages, recentPackages, settings, totalStays, totalTransportation,
-    totalSightseeing, totalTourPackages, profit, sources
+    totalSightseeing, totalTourPackages, profit, sources, ownerRepliesWaiting, ownerPayoutsDue, staleCalendars, newReviews
   ] = await Promise.all([
     Package.countDocuments({ status: 'booked', requestExpiresAt: { $gt: now } }),
     // Only expired requests the team can still act on: the trip hasn't started yet.
@@ -297,10 +448,34 @@ router.get('/dashboard', async (req, res) => {
     Sightseeing.countDocuments({ isActive: true }),
     TourPackage.countDocuments({ isActive: true }),
     profitThisMonth(monthStart),
-    sourcesThisMonth(monthStart)
+    sourcesThisMonth(monthStart),
+    unansweredPartners('stay', now),
+    owedToPartners('stay', today),
+    // Calendars nobody has touched for two weeks: guests may be shown rooms that are gone.
+    Stay.countDocuments({ isActive: true, $or: [{ availabilityUpdatedAt: { $exists: false } }, { availabilityUpdatedAt: { $lt: new Date(now.getTime() - 14 * DAY_MS) } }] }),
+    Review.countDocuments({ createdAt: { $gte: new Date(now.getTime() - 7 * DAY_MS) } })
+  ]);
+
+  // Bike and vehicle rentals from agencies.
+  const agencyVehicles = await Transportation.find({ agency: { $exists: true, $ne: null } }).select('isActive availabilityUpdatedAt').lean();
+  const agencyVehicleIds = agencyVehicles.map((v) => v._id);
+  const weekAgo = new Date(now.getTime() - 7 * DAY_MS);
+  const [agencyRepliesWaiting, agencyPayoutsDue, vehiclesOut] = await Promise.all([
+    unansweredPartners('vehicle', now),
+    owedToPartners('vehicle', today, { transportationId: { $in: agencyVehicleIds } }),
+    // Vehicles with our guests today.
+    Package.aggregate([
+      { $match: { status: 'confirmed', transportationId: { $ne: null }, checkInDate: { $lte: indianToday }, checkOutDate: { $gt: indianToday } } },
+      { $group: { _id: null, count: { $sum: { $ifNull: ['$vehicleCount', 1] } } } }
+    ]).then((rows) => rows[0]?.count || 0)
   ]);
 
   res.json({
+    agencyRepliesWaiting,
+    agencyPayoutsDue: agencyPayoutsDue.total,
+    agencyPayoutsDueCount: agencyPayoutsDue.count,
+    vehiclesOut,
+    staleVehicles: agencyVehicles.filter((v) => v.isActive && !(v.availabilityUpdatedAt && v.availabilityUpdatedAt >= weekAgo)).length,
     pendingRequests,
     expiredRequests,
     upcomingConfirmed,
@@ -311,6 +486,11 @@ router.get('/dashboard', async (req, res) => {
     profitThisMonth: profit.profit,
     paidMissingCost: profit.missingCost,
     sourcesThisMonth: sources,
+    ownerRepliesWaiting,
+    ownerPayoutsDue: ownerPayoutsDue.total,
+    ownerPayoutsDueCount: ownerPayoutsDue.count,
+    staleCalendars,
+    newReviews,
     newEnquiries,
     unreadMessages,
     recentPackages,
@@ -330,14 +510,15 @@ router.get('/dashboard', async (req, res) => {
 const BOOKING_POPULATE = [
   { path: 'userId', select: 'name email phone' },
   { path: 'tourPackageId', select: 'title duration' },
-  { path: 'stayId', select: 'name category pricePerNight location' },
-  { path: 'transportationId', select: 'name type pricePerDay' },
+  { path: 'stayId', select: 'name displayName category pricePerNight location +ownerName +ownerPhone +ownerWhatsapp' },
+  { path: 'transportationId', select: 'name type pricePerDay +agency', populate: { path: 'agency', select: 'name contactName phone whatsapp' } },
   { path: 'sightseeingIds', select: 'name pricePerPerson' },
-  { path: 'sightseeingSchedule.sightseeing', select: 'name' }
+  { path: 'sightseeingSchedule.sightseeing', select: 'name slots' }
 ];
 
-// Fields only admins see: our cost and the private notes.
-const ADMIN_FIELDS = '+costTotal +adminNotes';
+// Fields only admins see: our cost, the private notes and what is between us and the stay's
+// owner or the rental agency.
+const ADMIN_FIELDS = `+costTotal +adminNotes ${PARTNER_FIELDS}`;
 
 const TRANSITIONS = {
   draft: ['cancelled'],
@@ -359,6 +540,7 @@ const loadBookingOr404 = async (req, res) => {
 
 const recheck = (booking) => checkAvailability({
   stayId: booking.stayId,
+  roomTypeId: booking.roomTypeId,
   numberOfRooms: booking.numberOfRooms || 1,
   transportationId: booking.transportationId,
   vehicleCount: booking.vehicleCount || 1,
@@ -401,6 +583,7 @@ router.put('/packages/:id/status', async (req, res) => {
     }
   }
 
+  const wasConfirmed = booking.status === 'confirmed';
   booking.status = status;
   if (status === 'confirmed') booking.requestExpiresAt = undefined;
   if (status === 'cancelled') {
@@ -409,8 +592,14 @@ router.put('/packages/:id/status', async (req, res) => {
   }
   await booking.save();
 
-  if (status === 'confirmed') await sendBookingConfirmedEmail(booking._id);
-  if (status === 'cancelled') await sendBookingCancelledEmail(booking._id);
+  if (status === 'confirmed') {
+    await sendBookingConfirmedEmail(booking._id);
+    await sendPartnersConfirmed(booking._id);
+  }
+  if (status === 'cancelled') {
+    await sendBookingCancelledEmail(booking._id);
+    await sendPartnersCancelled(booking._id, { wasConfirmed });
+  }
   if (status === 'completed') await sendTripCompletedEmail(booking._id);
 
   res.json({ message: `Booking ${status}`, package: await booking.populate(BOOKING_POPULATE) });
@@ -607,6 +796,206 @@ router.delete('/packages/:id', async (req, res) => {
   res.json({ message: 'Booking deleted' });
 });
 
+// ---------------------------------------------------------------------------------------
+// The partners of a booking: the stay's owner, and the rental agency its vehicle comes from
+// (`part=vehicle`). Ask them (WhatsApp message with an answer link, or email to their owner
+// portal account), note their answer after a call, and record what we paid them.
+// ---------------------------------------------------------------------------------------
+const loadPartBookingOr404 = async (req, res, kind = partKind(req.query.part || req.body?.part)) => {
+  const booking = await loadBookingOr404(req, res);
+  if (!booking) return {};
+  const itemId = booking[PARTS[kind].ref];
+  if (!itemId) {
+    res.status(400).json({ message: `This booking has no ${kind}.` });
+    return {};
+  }
+  return { booking, kind, itemId };
+};
+
+// Who to ask and pay for a stay (kind 'stay') or a vehicle.
+const partnerDetails = async (itemId, kind) => {
+  if (kind === 'vehicle') {
+    const vehicle = await Transportation.findById(itemId).select('name +agency').populate('agency').lean();
+    const agency = vehicle?.agency;
+    return {
+      stayName: vehicle?.name || '',
+      agencyName: agency?.name || '',
+      ownerName: agency?.contactName || '',
+      ownerPhone: agency?.phone || '',
+      ownerWhatsapp: agency?.whatsapp || '',
+      payoutDetails: agency?.payoutDetails || '',
+      accounts: await agencyAccounts(agency?._id)
+    };
+  }
+  const stay = await Stay.findById(itemId).select('name +ownerName +ownerPhone +ownerWhatsapp +payoutDetails').lean();
+  return {
+    stayName: stay?.name || '',
+    ownerName: stay?.ownerName || '',
+    ownerPhone: stay?.ownerPhone || '',
+    ownerWhatsapp: stay?.ownerWhatsapp || '',
+    payoutDetails: stay?.payoutDetails || '',
+    accounts: await ownersOf(itemId)
+  };
+};
+
+router.get('/packages/:id/owner', async (req, res) => {
+  const { booking, kind, itemId } = await loadPartBookingOr404(req, res);
+  if (!booking) return;
+  await booking.populate(BOOKING_POPULATE);
+  const part = PARTS[kind];
+  const partner = await partnerDetails(itemId, kind);
+  const clientUrl = getClientUrl();
+  const phone = partner.ownerWhatsapp || partner.ownerPhone;
+  const settings = await getSettings();
+  const advance = advanceFor(booking.pricing?.grandTotal, settings);
+  const margin = typeof booking.costTotal === 'number' ? booking.pricing.grandTotal - booking.costTotal : null;
+  const cost = booking[part.cost];
+  res.json({
+    ...partner,
+    accounts: partner.accounts.map((a) => ({ _id: a._id, name: a.name, email: a.email })),
+    replyLink: clientUrl && booking.status === 'booked' ? `${clientUrl}/owner/reply/${ownerReplyToken(booking, kind)}` : '',
+    whatsappLink: phone && booking.status === 'booked' ? whatsappLink(phone, ownerAskText(booking, kind)) : (phone ? whatsappLink(phone) : ''),
+    askedAt: booking[part.askedAt] || null,
+    reply: booking[part.reply] || null,
+    payout: booking[part.payout] || null,
+    stayCost: typeof cost === 'number' ? cost : null,
+    advance,
+    margin,
+    // The advance should cover our margin, so we are paid even if the guest pays the rest at the property.
+    advanceCoversMargin: margin === null ? null : advance >= margin
+  });
+});
+
+// channel 'email' emails the partner's portal account; 'whatsapp' only notes that we asked
+// (the admin's browser opens WhatsApp with the message).
+router.post('/packages/:id/ask-owner', async (req, res) => {
+  const { booking, kind, itemId } = await loadPartBookingOr404(req, res);
+  if (!booking) return;
+  const vehicle = kind === 'vehicle';
+  if (booking.status !== 'booked') throw new BookingInputError(`Only requests waiting for confirmation can be sent to the ${vehicle ? 'agency' : 'owner'}.`);
+  if (req.body.channel === 'email') {
+    const { accounts } = await partnerDetails(itemId, kind);
+    if (!accounts.length) {
+      throw new BookingInputError(vehicle
+        ? 'This agency has no login yet. Add their email in Admin → Bike Agencies, or ask on WhatsApp.'
+        : 'This stay has no owner portal account. Add one in Admin → Owners, or ask on WhatsApp.');
+    }
+    const sent = await sendOwnerRequestEmail(booking._id, kind);
+    if (!sent) return res.status(502).json({ message: 'The email could not be sent. Ask on WhatsApp instead.' });
+    return res.json({ message: `Asked ${accounts.map((a) => a.name).join(', ')} by email.` });
+  }
+  await Package.updateOne({ _id: booking._id }, { [PARTS[kind].askedAt]: new Date() });
+  res.json({ message: `Noted that you asked the ${vehicle ? 'agency' : 'owner'}.` });
+});
+
+// The partner's answer, typed in by the team after a call. Empty answer clears it.
+router.put('/packages/:id/owner-reply', async (req, res) => {
+  const { booking, kind } = await loadPartBookingOr404(req, res);
+  if (!booking) return;
+  const answer = String(req.body.answer || '');
+  if (!answer) {
+    booking[PARTS[kind].reply] = undefined;
+  } else {
+    if (!['yes', 'no'].includes(answer)) throw new BookingInputError('Choose yes or no.');
+    booking[PARTS[kind].reply] = {
+      answer,
+      note: typeof req.body.note === 'string' ? req.body.note.trim().slice(0, 500) || undefined : undefined,
+      at: new Date(),
+      by: 'admin'
+    };
+  }
+  await booking.save();
+  const who = kind === 'vehicle' ? "Agency's" : "Owner's";
+  res.json({ message: `${who} answer ${answer ? 'saved' : 'cleared'}`, package: await booking.populate(BOOKING_POPULATE) });
+});
+
+// What we paid the partner for this booking. An empty amount removes it.
+router.put('/packages/:id/owner-payout', async (req, res) => {
+  const { booking, kind } = await loadPartBookingOr404(req, res);
+  if (!booking) return;
+  const { payout } = PARTS[kind];
+  const who = kind === 'vehicle' ? 'Agency' : 'Owner';
+  if (req.body.amount === '' || req.body.amount === null || req.body.amount === undefined) {
+    booking[payout] = undefined;
+    await booking.save();
+    return res.json({ message: `${who} payment removed`, package: await booking.populate(BOOKING_POPULATE) });
+  }
+  if (!['confirmed', 'completed'].includes(booking.status)) throw new BookingInputError(`Pay ${kind === 'vehicle' ? 'agencies' : 'owners'} for confirmed or completed bookings.`);
+  const amount = parseAmount(req.body.amount);
+  booking[payout] = {
+    amount,
+    paidOn: parsePaidOn(req.body.paidOn),
+    method: Object.hasOwn(METHOD_LABELS, req.body.method) ? req.body.method : 'upi',
+    reference: typeof req.body.reference === 'string' ? req.body.reference.trim().slice(0, 100) || undefined : undefined
+  };
+  await booking.save();
+  const emailed = req.body.notifyOwner !== false ? await sendOwnerPayoutEmail(booking._id, kind) : false;
+  res.json({
+    message: `${who} payment of ${formatMoney(amount)} saved.${emailed ? ` The ${who.toLowerCase()} was emailed.` : ''}`,
+    package: await booking.populate(BOOKING_POPULATE)
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Moving a booking to another vehicle, usually another agency's when the first one has none
+// left. The guest keeps the price they were given; only what we pay changes.
+// ---------------------------------------------------------------------------------------
+
+// Every vehicle with how many are free on the booking's dates, what we would pay, and whose it is.
+router.get('/packages/:id/vehicles', async (req, res) => {
+  const { booking } = await loadPartBookingOr404(req, res, 'vehicle');
+  if (!booking) return;
+  const vehicles = await Transportation.find({ isActive: true }).select('name type pricePerDay totalQuantity unavailableDates +costPerDay +agency').populate('agency', 'name').lean();
+  const free = await freeVehicles(vehicles, booking.checkInDate, booking.checkOutDate, booking._id);
+  const days = Math.max(1, dayNumber(booking.checkOutDate) - dayNumber(booking.checkInDate));
+  const count = booking.vehicleCount || 1;
+  // The same kind first: another scooty for a scooty.
+  const kind = vehicles.find((v) => String(v._id) === String(booking.transportationId))?.type;
+  res.json(vehicles.map((v) => ({
+    _id: v._id,
+    name: v.name,
+    type: v.type,
+    agency: v.agency?.name || '',
+    current: String(v._id) === String(booking.transportationId),
+    free: free[v._id],
+    enough: free[v._id] >= count,
+    cost: typeof v.costPerDay === 'number' ? v.costPerDay * days * count : null
+  })).sort((a, b) => Number(b.enough) - Number(a.enough) || Number(b.type === kind) - Number(a.type === kind) || a.name.localeCompare(b.name)));
+});
+
+router.put('/packages/:id/vehicle', async (req, res) => {
+  const { booking } = await loadPartBookingOr404(req, res, 'vehicle');
+  if (!booking) return;
+  if (!['booked', 'confirmed'].includes(booking.status)) throw new BookingInputError('Only requests and confirmed bookings can be moved.');
+  const vehicle = isId(req.body.transportationId)
+    ? await Transportation.findOne({ _id: req.body.transportationId, isActive: true }).select('+costPerDay').lean()
+    : null;
+  if (!vehicle) throw new BookingInputError('Choose a vehicle.');
+  if (String(vehicle._id) === String(booking.transportationId)) throw new BookingInputError('The booking already has that vehicle.');
+  const count = booking.vehicleCount || 1;
+  const free = (await freeVehicles([vehicle], booking.checkInDate, booking.checkOutDate, booking._id))[vehicle._id];
+  if (free < count && req.body.force !== true) {
+    return res.status(409).json({ message: free > 0 ? `Only ${free} × ${vehicle.name} free on these dates.` : `No ${vehicle.name} is free on these dates.`, canForce: true });
+  }
+
+  const wasConfirmed = booking.status === 'confirmed';
+  await sendVehicleReleased(booking._id, { wasConfirmed });
+  const days = Math.max(1, dayNumber(booking.checkOutDate) - dayNumber(booking.checkInDate));
+  const cost = typeof vehicle.costPerDay === 'number' ? vehicle.costPerDay * days * count : undefined;
+  // Our total cost follows when both vehicles' costs are known; otherwise it must be typed in.
+  booking.costTotal = typeof booking.costTotal === 'number' && typeof booking.vehicleCost === 'number' && cost !== undefined
+    ? Math.max(0, booking.costTotal - booking.vehicleCost + cost)
+    : undefined;
+  booking.transportationId = vehicle._id;
+  booking.vehicleCost = cost;
+  booking.vehicleAskedAt = undefined;
+  booking.vehicleReply = undefined;
+  booking.vehiclePayout = undefined;
+  await booking.save();
+  if (wasConfirmed) await sendVehicleConfirmed(booking._id);
+  res.json({ message: `Moved to ${vehicle.name}. The guest's price stays the same.`, package: await booking.populate(BOOKING_POPULATE) });
+});
+
 // A booking taken by phone or WhatsApp. Either a tour package (tourPackageId) or a custom trip.
 // If the rooms look taken, returns 409 with canForce so the admin can save it anyway.
 router.post('/packages', async (req, res) => {
@@ -628,7 +1017,7 @@ router.post('/packages', async (req, res) => {
     const plan = await planPackage(tourPackage, parseStartDate(body.checkInDate, { allowPast: true }), guests);
     if (!plan.checkInDate) throw new BookingInputError(plan.message);
     const total = tourPackage.price * guests;
-    const costTotal = await tourPackageCost(tourPackage._id, plan, guests);
+    const { costTotal, stayCost, vehicleCost } = await tourPackageCosts(tourPackage._id, plan, guests);
     trip = {
       tourPackageId: tourPackage._id,
       stayId: tourPackage.stayId._id,
@@ -636,6 +1025,10 @@ router.post('/packages', async (req, res) => {
       sightseeingIds: tourPackage.sightseeingIds.map((s) => s._id),
       sightseeingSchedule: plan.schedule,
       numberOfPeople: guests,
+      roomTypeId: plan.roomTypeId,
+      roomTypeName: plan.roomTypeName,
+      stayCost: stayCost ?? undefined,
+      vehicleCost: vehicleCost ?? undefined,
       numberOfRooms: plan.rooms,
       numberOfDays: tourPackage.duration.days,
       checkInDate: plan.checkInDate,
@@ -647,6 +1040,8 @@ router.post('/packages', async (req, res) => {
   } else {
     trip = await calculateTripPricing({
       stayId: body.stayId || undefined,
+      roomTypeId: body.roomTypeId || undefined,
+      mealPlan: body.mealPlan || undefined,
       numberOfRooms: body.numberOfRooms,
       transportationId: body.transportationId || undefined,
       vehicleCount: body.vehicleCount,
@@ -661,6 +1056,7 @@ router.post('/packages', async (req, res) => {
     });
     trip.availability = await checkAvailability({
       stayId: trip.stayId,
+      roomTypeId: trip.roomTypeId,
       numberOfRooms: trip.numberOfRooms,
       transportationId: trip.transportationId,
       vehicleCount: trip.vehicleCount,
@@ -678,7 +1074,7 @@ router.post('/packages', async (req, res) => {
     trip.costTotal = Math.round(cost);
   }
 
-  const { availability, ...tripData } = trip;
+  const { availability, breakdown, ...tripData } = trip;
 
   // Money already received: body.payment = { amount, method, reference, paidOn }, the amount
   // left empty for the whole total. The older paymentStatus: 'paid' means paid in full.
@@ -719,6 +1115,7 @@ router.post('/packages', async (req, res) => {
   if (status === 'confirmed' && email && body.notifyCustomer) {
     await sendBookingConfirmedEmail(booking._id);
   }
+  if (status === 'confirmed') await sendPartnersConfirmed(booking._id);
 
   res.status(201).json({ message: 'Booking added', package: await booking.populate(BOOKING_POPULATE) });
 });
@@ -774,6 +1171,28 @@ router.put('/settings', async (req, res) => {
     if (!Number.isInteger(hours) || hours < 1 || hours > 336) throw new BookingInputError('Hold time must be between 1 and 336 hours.');
     update.requestHoldHours = hours;
   }
+
+  if ('advancePercent' in body) {
+    const percent = Number(body.advancePercent);
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) throw new BookingInputError('The advance must be between 0 and 100%.');
+    update.advancePercent = percent;
+  }
+
+  if ('googleRating' in body) {
+    const raw = body.googleRating;
+    const rating = Number(raw);
+    if (raw !== '' && raw !== null && (!Number.isFinite(rating) || rating < 0 || rating > 5)) throw new BookingInputError('The Google rating must be between 0 and 5.');
+    update.googleRating = raw === '' || raw === null ? null : Math.round(rating * 10) / 10;
+  }
+
+  if ('googleReviewCount' in body) {
+    const raw = body.googleReviewCount;
+    const count = Number(raw);
+    if (raw !== '' && raw !== null && (!Number.isInteger(count) || count < 0)) throw new BookingInputError('The number of Google reviews must be a whole number.');
+    update.googleReviewCount = raw === '' || raw === null ? null : count;
+  }
+
+  if ('autoAskOwners' in body) update.autoAskOwners = body.autoAskOwners === true;
 
   const doc = await Settings.findOneAndUpdate(
     { key: 'business' },
@@ -871,6 +1290,245 @@ router.delete('/subscribers/:id', async (req, res) => {
   const subscriber = await Subscriber.findByIdAndDelete(req.params.id);
   if (!subscriber) return notFound(res, 'Subscriber');
   res.json({ message: 'Removed from the newsletter list' });
+});
+
+// ---------------------------------------------------------------------------------------
+// Stay calendars: night by night and room type by room type, what is open, booked and held,
+// with the bookings behind it. The team and the stay's owner (owner portal) change it the same way.
+// ---------------------------------------------------------------------------------------
+const stayOr404 = async (req, res) => {
+  if (!isId(req.params.id)) {
+    notFound(res, 'Stay');
+    return null;
+  }
+  const stay = await Stay.findById(req.params.id).lean();
+  if (!stay) notFound(res, 'Stay');
+  return stay;
+};
+
+router.get('/stays/:id/calendar', async (req, res) => {
+  const stay = await stayOr404(req, res);
+  if (!stay) return;
+  const month = monthDays(req.query.month);
+  if (!month) throw new BookingInputError('Choose a month.');
+  const from = dayToDate(month.first);
+  const until = dayToDate(month.last + 1);
+  const [calendar, bookings, owners] = await Promise.all([
+    stayCalendar(stay, month.first, month.last),
+    Package.find({
+      stayId: stay._id,
+      status: { $in: ['booked', 'confirmed', 'completed'] },
+      checkInDate: { $lt: until },
+      checkOutDate: { $gt: from }
+    }).select('customer userId status requestExpiresAt checkInDate checkOutDate numberOfRooms numberOfPeople roomTypeName roomTypeId mealPlan')
+      .populate('userId', 'name').sort({ checkInDate: 1 }),
+    ownersOf(stay._id)
+  ]);
+  const today = indianToday();
+  const now = new Date();
+  res.json({
+    stay: {
+      _id: stay._id,
+      name: stay.name,
+      rooms: roomUnits(stay).map((u) => ({ id: u.id, name: u.name, totalRooms: u.totalRooms })),
+      availabilityUpdatedAt: stay.availabilityUpdatedAt || null,
+      availabilityUpdatedBy: stay.availabilityUpdatedBy || null,
+      owners: owners.map((o) => ({ _id: o._id, name: o.name }))
+    },
+    month: req.query.month,
+    days: calendar.map(({ day, closed, units }) => ({ date: isoDay(day), past: day < today, closed, units })),
+    bookings: bookings
+      .filter((b) => b.status !== 'booked' || (b.requestExpiresAt && b.requestExpiresAt > now))
+      .map((b) => ({
+        _id: b._id,
+        name: contactOf(b).name,
+        status: b.status,
+        checkInDate: b.checkInDate,
+        checkOutDate: b.checkOutDate,
+        rooms: roomsLabel(b),
+        guests: b.numberOfPeople
+      }))
+  });
+});
+
+router.put('/stays/:id/availability', async (req, res) => {
+  const stay = await stayOr404(req, res);
+  if (!stay) return;
+  const change = parseCalendarChange(stay, req.body);
+  const updated = await applyCalendarChange(stay, change, 'admin');
+  const clashes = await calendarClashes(updated, change);
+  res.json({
+    message: clashes.length ? 'Saved, but some of these nights have more confirmed rooms than are now open.' : 'Calendar saved',
+    clashes
+  });
+});
+
+router.post('/stays/:id/availability/confirm', async (req, res) => {
+  const stay = await stayOr404(req, res);
+  if (!stay) return;
+  await confirmCalendar(stay, 'admin');
+  res.json({ message: 'Marked as checked today' });
+});
+
+// ---------------------------------------------------------------------------------------
+// Bike rental agencies, their logins and their vehicles' calendars (routes/adminAgencies.js).
+// ---------------------------------------------------------------------------------------
+router.use(agencyRoutes);
+
+// ---------------------------------------------------------------------------------------
+// Owner portal accounts. An owner signs in to keep their stays' calendars up to date and to
+// answer requests. They never see guests' contact details or prices. Rental agencies sign in
+// to the same portal, but are looked after in routes/adminAgencies.js.
+// ---------------------------------------------------------------------------------------
+
+const ownerJson = (user) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  phone: user.phone || '',
+  stays: (user.ownedStays || []).map((s) => (s && s.name ? { _id: s._id, name: s.name, location: s.location } : { _id: s })),
+  // They have chosen a password (or signed in with Google) from the invitation.
+  active: Boolean(user.password || user.googleId),
+  createdAt: user.createdAt
+});
+
+const stayIdsFrom = async (value) => {
+  const ids = [...new Set((Array.isArray(value) ? value : []).map(String))];
+  if (!ids.length || ids.some((id) => !isId(id))) throw new BookingInputError('Choose the stays this owner manages.');
+  const found = await Stay.countDocuments({ _id: { $in: ids } });
+  if (found !== ids.length) throw new BookingInputError('One of the stays no longer exists.');
+  return ids;
+};
+
+// Emails a link to choose a password (it works for a week). Resolves to whether it went out.
+const inviteOwner = async (user) => {
+  const link = await inviteLink(user);
+  if (!link) return false;
+  const stays = await Stay.find({ _id: { $in: user.ownedStays } }).select('name');
+  return Boolean(await sendOwnerInvite(user, link, stays));
+};
+
+router.get('/owners', async (req, res) => {
+  const owners = await User.find({ role: 'owner', 'ownedStays.0': { $exists: true } }).populate('ownedStays', 'name location').sort({ name: 1 });
+  res.json(owners.map(ownerJson));
+});
+
+router.post('/owners', async (req, res) => {
+  const name = String(req.body.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const phone = req.body.phone ? normalisePhone(req.body.phone) : undefined;
+  if (!name) throw new BookingInputError("Enter the owner's name.");
+  if (!EMAIL_PATTERN.test(email) || email.length > 120) throw new BookingInputError("Enter the owner's email address: the invitation goes there.");
+  if (req.body.phone && !phone) throw new BookingInputError('That phone number does not look right.');
+  const ownedStays = await stayIdsFrom(req.body.stays);
+
+  let user = await User.findOne({ email });
+  if (user && user.role === 'admin') throw new BookingInputError('That email belongs to an admin.');
+  if (user && user.role === 'owner' && user.ownedStays.length) throw new BookingInputError('That owner already has an account. Edit it instead.');
+  if (user) {
+    // A customer account with this email becomes an owner account; its bookings stay. A rental
+    // agency's account gets the stays as well.
+    if (user.role !== 'owner') user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.role = 'owner';
+    user.ownedStays = ownedStays;
+    if (phone && !user.phone) user.phone = phone;
+  } else {
+    user = new User({ name, email, phone, role: 'owner', ownedStays });
+  }
+  await user.save();
+  const emailed = await inviteOwner(user);
+  await user.populate('ownedStays', 'name location');
+  res.status(201).json({
+    message: emailed ? `Owner added. ${name} has been emailed a link to choose a password.` : 'Owner added, but the invitation email could not be sent. Try "Send invitation" again.',
+    emailed,
+    owner: ownerJson(user)
+  });
+});
+
+router.put('/owners/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Owner');
+  const user = await User.findOne({ _id: req.params.id, role: 'owner' });
+  if (!user) return notFound(res, 'Owner');
+  if ('name' in req.body) {
+    const name = String(req.body.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!name) throw new BookingInputError("Enter the owner's name.");
+    user.name = name;
+  }
+  if ('phone' in req.body) {
+    const phone = req.body.phone ? normalisePhone(req.body.phone) : '';
+    if (req.body.phone && !phone) throw new BookingInputError('That phone number does not look right.');
+    user.phone = phone || undefined;
+  }
+  if ('stays' in req.body) user.ownedStays = await stayIdsFrom(req.body.stays);
+  await user.save();
+  await user.populate('ownedStays', 'name location');
+  res.json({ message: 'Owner updated', owner: ownerJson(user) });
+});
+
+router.post('/owners/:id/invite',
+  rateLimit({ name: 'owner-invite', windowMs: 15 * 60 * 1000, max: 10, key: (req) => String(req.user._id) }),
+  async (req, res) => {
+    if (!isId(req.params.id)) return notFound(res, 'Owner');
+    const user = await User.findOne({ _id: req.params.id, role: 'owner' });
+    if (!user) return notFound(res, 'Owner');
+    const emailed = await inviteOwner(user);
+    if (!emailed) return res.status(502).json({ message: 'The invitation could not be sent. Check the email settings in Admin → Settings.' });
+    res.json({ message: `Invitation sent to ${user.email}. The link works for ${INVITE_DAYS} days.` });
+  });
+
+// Takes away portal access: the account becomes a normal customer account and is signed out.
+router.delete('/owners/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Owner');
+  const user = await User.findOne({ _id: req.params.id, role: 'owner' });
+  if (!user) return notFound(res, 'Owner');
+  user.ownedStays = [];
+  // Someone who also runs a rental agency keeps that part of the portal.
+  if (!user.ownedAgency) {
+    user.role = 'user';
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+  }
+  await user.save();
+  res.json({ message: `${user.name} no longer has owner access.` });
+});
+
+// ---------------------------------------------------------------------------------------
+// Guest reviews (only from completed trips). Hide one that names the property or shares
+// contact details; reply in the business's name.
+// ---------------------------------------------------------------------------------------
+router.get('/reviews', async (req, res) => {
+  const reviews = await Review.find().sort({ createdAt: -1 }).limit(500).lean();
+  const stayIds = reviews.filter((r) => r.itemType === 'stay').map((r) => r.item);
+  const activityIds = reviews.filter((r) => r.itemType === 'activity').map((r) => r.item);
+  const [stays, activities] = await Promise.all([
+    Stay.find({ _id: { $in: stayIds } }).select('name').lean(),
+    Sightseeing.find({ _id: { $in: activityIds } }).select('name').lean()
+  ]);
+  const names = new Map([...stays, ...activities].map((doc) => [String(doc._id), doc.name]));
+  res.json(reviews.map((review) => ({ ...review, itemName: names.get(String(review.item)) || 'Removed item' })));
+});
+
+router.put('/reviews/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Review');
+  const review = await Review.findById(req.params.id);
+  if (!review) return notFound(res, 'Review');
+  if ('status' in req.body) {
+    if (!['published', 'hidden'].includes(req.body.status)) throw new BookingInputError('Choose published or hidden.');
+    review.status = req.body.status;
+  }
+  if ('reply' in req.body) {
+    const reply = typeof req.body.reply === 'string' ? req.body.reply.trim().slice(0, 1000) : '';
+    review.reply = reply || undefined;
+    review.repliedAt = reply ? new Date() : undefined;
+  }
+  await review.save();
+  res.json({ message: 'Review updated', review });
+});
+
+router.delete('/reviews/:id', async (req, res) => {
+  if (!isId(req.params.id)) return notFound(res, 'Review');
+  const review = await Review.findByIdAndDelete(req.params.id);
+  if (!review) return notFound(res, 'Review');
+  res.json({ message: 'Review deleted' });
 });
 
 module.exports = router;

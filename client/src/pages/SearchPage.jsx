@@ -6,7 +6,7 @@ import RequestItemDialog from '../components/RequestItemDialog';
 import TripSearchForm from '../components/TripSearchForm';
 import SkeletonLoader from '../components/common/SkeletonLoader';
 import { tourPackageAPI, userAPI } from '../utils/api';
-import { addDaysInput, formatDate, formatMoney, nightsBetween, plural, todayInput } from '../utils/format';
+import { activityTotal, addDaysInput, formatDate, formatMoney, nightsBetween, plural, todayInput } from '../utils/format';
 import { firstImage, handleImageError } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -168,10 +168,11 @@ const SearchPage = () => {
 
   const noteFor = (type, item) => {
     if (type === 'stay') {
-      const rooms = item.roomsNeeded || 1;
-      return `${formatMoney(item.pricePerNight * nights * rooms)} for ${plural(nights, 'night')} · ${plural(rooms, 'room')}`;
+      const rooms = item.quote?.rooms || item.roomsNeeded || 1;
+      const total = item.quote?.total ?? item.pricePerNight * nights * rooms;
+      return `${formatMoney(total)} for ${plural(nights, 'night')} · ${plural(rooms, 'room')}${item.quote?.roomTypeName ? ` (${item.quote.roomTypeName})` : ''}`;
     }
-    if (type === 'activity') return `${formatMoney(item.pricePerPerson * guests)} for ${plural(guests, 'traveller')}`;
+    if (type === 'activity') return `${formatMoney(activityTotal(item, guests))} for ${plural(guests, 'traveller')}`;
     return `${formatMoney(item.pricePerDay * nights)} for ${plural(nights, 'day')}${item.freeCount ? ` · ${item.freeCount} free` : ''}`;
   };
 

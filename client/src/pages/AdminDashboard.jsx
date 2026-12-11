@@ -10,6 +10,9 @@ import AdminGallery from '../components/admin/AdminGallery';
 import AdminSiteContent from '../components/admin/AdminSiteContent';
 import AdminSettings from '../components/admin/AdminSettings';
 import AdminAccount from '../components/admin/AdminAccount';
+import AdminAgencies from '../components/admin/AdminAgencies';
+import AdminOwners from '../components/admin/AdminOwners';
+import AdminReviews from '../components/admin/AdminReviews';
 import ResourceList from '../components/admin/ResourceList';
 import ResourceForm from '../components/admin/ResourceForm';
 import { RESOURCES } from '../components/admin/resources';
@@ -29,6 +32,9 @@ const NAV = [
   { to: '/admin/enquiries', label: 'Enquiries', icon: 'mail', badge: 'newEnquiries' },
   { to: '/admin/content', label: 'Site Content', icon: 'box' },
   ...RESOURCES.map((r) => ({ to: `/admin/${r.path}`, label: r.navLabel, icon: r.icon })),
+  { to: '/admin/owners', label: 'Owners', icon: 'key' },
+  { to: '/admin/agencies', label: 'Bike Agencies', icon: 'bike' },
+  { to: '/admin/reviews', label: 'Reviews', icon: 'star', badge: 'newReviews' },
   { to: '/admin/gallery', label: 'Gallery', icon: 'photo' },
   { to: '/admin/settings', label: 'Settings', icon: 'cog' },
   { to: '/admin/account', label: 'My Account', icon: 'user' }
@@ -174,6 +180,9 @@ const AdminDashboard = () => {
                 <Route path={`${r.path}/:id`} element={<ResourceForm resource={r} />} />
               </Fragment>
             ))}
+            <Route path="owners" element={<AdminOwners />} />
+            <Route path="agencies" element={<AdminAgencies />} />
+            <Route path="reviews" element={<AdminReviews />} />
             <Route path="gallery" element={<AdminGallery />} />
             <Route path="content" element={<AdminSiteContent />} />
             <Route path="settings" element={<AdminSettings />} />

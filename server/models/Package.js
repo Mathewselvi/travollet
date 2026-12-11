@@ -3,6 +3,23 @@ const { CHANNELS } = require('../utils/attribution');
 
 const PAYMENT_METHODS = ['upi', 'cash', 'bank', 'card', 'other'];
 
+// A partner's answer to "can you take this booking?" (from their portal, the link we sent them,
+// or typed in by the team after a call).
+const partnerReplySchema = () => new mongoose.Schema({
+  answer: { type: String, enum: ['yes', 'no'], required: true },
+  note: { type: String, trim: true, maxlength: 500 },
+  at: { type: Date, default: Date.now },
+  by: { type: String, enum: ['owner', 'admin'], default: 'owner' }
+}, { _id: false });
+
+// Money we paid a partner for a booking.
+const partnerPayoutSchema = () => new mongoose.Schema({
+  amount: { type: Number, required: true, min: 0 },
+  paidOn: { type: Date, required: true },
+  method: { type: String, enum: PAYMENT_METHODS, default: 'upi' },
+  reference: { type: String, trim: true, maxlength: 100 }
+}, { _id: false });
+
 // A booking (custom trip or tour package). Customers never pay online: a request is
 // confirmed by the team, and payment is collected offline (UPI / cash) and recorded by an admin.
 const packageSchema = new mongoose.Schema({
@@ -65,12 +82,29 @@ const packageSchema = new mongoose.Schema({
   sightseeingSchedule: [{
     _id: false,
     sightseeing: { type: mongoose.Schema.Types.ObjectId, ref: 'Sightseeing', required: true },
-    date: { type: Date, required: true }
+    date: { type: Date, required: true },
+    // Start time ('05:00') when the experience has set times; places are counted per time.
+    time: { type: String, trim: true },
+    // A private trip for this group instead of a shared one.
+    private: { type: Boolean, default: false }
   }],
   numberOfPeople: {
     type: Number,
     required: true,
     min: 1
+  },
+  // The kind of room, for stays with room types, and its name at booking time.
+  roomTypeId: {
+    type: mongoose.Schema.Types.ObjectId
+  },
+  roomTypeName: {
+    type: String,
+    trim: true
+  },
+  // Meals added to the rooms: breakfast, half_board (breakfast and dinner) or full_board.
+  mealPlan: {
+    type: String,
+    enum: ['breakfast', 'half_board', 'full_board']
   },
   // 0 when the booking has no stay.
   numberOfRooms: {
@@ -106,6 +140,11 @@ const packageSchema = new mongoose.Schema({
       type: Number,
       default: 0
     },
+    // Meals added to the stay (breakfast, half board…).
+    mealsTotal: {
+      type: Number,
+      default: 0
+    },
     airportTransfer: {
       type: Number,
       default: 0
@@ -121,6 +160,45 @@ const packageSchema = new mongoose.Schema({
   costTotal: {
     type: Number,
     min: 0,
+    select: false
+  },
+  // The part of the cost that goes to the stay's owner (rooms and meals): what we pay them.
+  stayCost: {
+    type: Number,
+    min: 0,
+    select: false
+  },
+  // When we asked the stay's owner whether they can host this request, their answer, and what we
+  // paid them.
+  ownerAskedAt: {
+    type: Date,
+    select: false
+  },
+  ownerReply: {
+    type: partnerReplySchema(),
+    select: false
+  },
+  ownerPayout: {
+    type: partnerPayoutSchema(),
+    select: false
+  },
+  // The same for the vehicle's rental agency: the part of the cost that goes to them, when we
+  // asked them, their answer, and what we paid them (see utils/partners.js).
+  vehicleCost: {
+    type: Number,
+    min: 0,
+    select: false
+  },
+  vehicleAskedAt: {
+    type: Date,
+    select: false
+  },
+  vehicleReply: {
+    type: partnerReplySchema(),
+    select: false
+  },
+  vehiclePayout: {
+    type: partnerPayoutSchema(),
     select: false
   },
   // draft = saved, not sent · booked = request sent, awaiting confirmation · confirmed · completed · cancelled
@@ -223,6 +301,7 @@ packageSchema.index({ transportationId: 1, checkInDate: 1, checkOutDate: 1 });
 packageSchema.index({ createdAt: -1 });
 packageSchema.index({ invoiceNumber: 1 }, { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } });
 packageSchema.index({ 'payments.paidOn': 1 });
+packageSchema.index({ 'sightseeingSchedule.sightseeing': 1, 'sightseeingSchedule.date': 1 });
 
 packageSchema.statics.PAYMENT_METHODS = PAYMENT_METHODS;
 

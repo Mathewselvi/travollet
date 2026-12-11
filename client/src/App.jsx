@@ -47,6 +47,10 @@ const UserDashboard = lazy(() => import('./pages/UserDashboard'));
 const BookingDetailsPage = lazy(() => import('./pages/BookingDetailsPage'));
 const BookingSuccessPage = lazy(() => import('./pages/BookingSuccessPage'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const OwnerPortal = lazy(() => import('./pages/OwnerPortal'));
+const OwnerReplyPage = lazy(() => import('./pages/OwnerReplyPage'));
+const OwnerCalendarCheckPage = lazy(() => import('./pages/OwnerCalendarCheckPage'));
+const ReviewPage = lazy(() => import('./pages/ReviewPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 const IntroGuide = lazy(() => import('./components/IntroGuide'));
 
@@ -90,7 +94,7 @@ const Layout = ({ children }) => {
   );
 };
 
-const protect = (element, adminOnly = false) => <ProtectedRoute adminOnly={adminOnly}>{element}</ProtectedRoute>;
+const protect = (element, role) => <ProtectedRoute role={role}>{element}</ProtectedRoute>;
 
 function App() {
   return (
@@ -135,7 +139,11 @@ function App() {
                     <Route path="/package/:id" element={protect(<BookingDetailsPage />)} />
                     <Route path="/dashboard" element={protect(<UserDashboard />)} />
                     <Route path="/profile" element={protect(<ProfilePage />)} />
-                    <Route path="/admin/*" element={protect(<AdminDashboard />, true)} />
+                    <Route path="/admin/*" element={protect(<AdminDashboard />, 'admin')} />
+                    <Route path="/owner" element={protect(<OwnerPortal />, 'owner')} />
+                    <Route path="/owner/reply/:token" element={<OwnerReplyPage />} />
+                    <Route path="/owner/check/:token" element={<OwnerCalendarCheckPage />} />
+                    <Route path="/review/:token" element={<ReviewPage />} />
                     <Route path="*" element={<NotFoundPage />} />
                   </Routes>
                 </Suspense>

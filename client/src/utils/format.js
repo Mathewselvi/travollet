@@ -87,3 +87,52 @@ export const vehicleTypeLabel = (type) => ({
   scooter_rental: 'Scooter rental',
   cab_with_driver: 'Cab with driver'
 }[type] || String(type || '').replace(/_/g, ' '));
+
+// Months as 'YYYY-MM', as the calendars send them.
+export const monthOf = (dateInput) => String(dateInput || '').slice(0, 7);
+
+export const shiftMonth = (month, by) => {
+  const [year, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(year, m - 1 + by, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+
+export const monthLabel = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+// "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago".
+export const timeAgo = (value) => {
+  if (!value) return '';
+  const days = Math.floor((Date.now() - new Date(value).getTime()) / DAY_MS);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
+  return `${Math.floor(days / 30)} months ago`;
+};
+
+export const daysSince = (value) => (value ? Math.floor((Date.now() - new Date(value).getTime()) / DAY_MS) : Infinity);
+
+export const MEAL_LABELS = { breakfast: 'Breakfast', half_board: 'Breakfast & dinner', full_board: 'All meals' };
+export const mealLabel = (plan) => MEAL_LABELS[plan] || '';
+
+// "05:30" → "5:30 AM".
+export const timeLabel = (time) => {
+  const match = /^(\d{2}):(\d{2})$/.exec(time || '');
+  if (!match) return time || '';
+  const hour = Number(match[1]);
+  return `${hour % 12 || 12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+};
+
+export const TRAVELLER_LABELS = { couple: 'Couple', family: 'Family', friends: 'Friends', solo: 'Solo traveller', business: 'Work trip' };
+
+// "5:30 AM · Sunrise" for an experience's start time.
+export const slotText = (slot) => `${timeLabel(slot.time)}${slot.label ? ` · ${slot.label}` : ''}`;
+
+// What an experience costs the group: per person when shared; a private trip is priced per
+// group of `privateGroupSize` (one price for everyone when no size is set). Same rule as the server.
+export const activityTotal = (activity, guests, isPrivate = Boolean(activity.privateOnly)) => {
+  if (isPrivate && typeof activity.privatePrice === 'number') {
+    return activity.privatePrice * (activity.privateGroupSize ? Math.ceil(guests / activity.privateGroupSize) : 1);
+  }
+  return (activity.pricePerPerson || 0) * guests;
+};

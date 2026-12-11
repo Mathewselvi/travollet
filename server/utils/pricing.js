@@ -3,7 +3,11 @@ const Stay = require('../models/Stay');
 const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
 const AirportTransfer = require('../models/AirportTransfer');
-const { DAY_MS, dayNumber, dayToDate } = require('./availability');
+const { DAY_MS, dayNumber, dayToDate, nightsOf } = require('./dates');
+const {
+  unitFor, stayQuote, mealPlanOf, MEAL_LABELS
+} = require('./stayRates');
+const { guestStayName } = require('./catalog');
 
 const MAX_GUESTS = 50;
 const MAX_ROOMS = 20;
@@ -75,14 +79,20 @@ const parseStayDates = (checkInDate, checkOutDate, options) => {
 // Default day for the k-th activity: spread over the trip, starting the day after arrival.
 const defaultActivityDay = (index, firstDay, nights) => Math.min(firstDay + (index % Math.max(1, nights)) + 1, firstDay + nights);
 
-// Activities with the day each one happens. Accepts [{ sightseeing, date }] or a plain list of ids.
+// Activities with the day each one happens, and optionally the start time and whether it is a
+// private trip. Accepts [{ sightseeing, date, time, private }] or a plain list of ids.
 // Experiences booked on their own default to the first day; in a trip, to the day after arrival.
 const normaliseSchedule = ({ sightseeingSchedule, sightseeingIds }, start, end, { onFirstDay = false } = {}) => {
   const firstDay = dayNumber(start);
   const lastDay = dayNumber(end);
   const nights = lastDay - firstDay;
   const items = Array.isArray(sightseeingSchedule) && sightseeingSchedule.length
-    ? sightseeingSchedule.map((s) => ({ sightseeing: s && s.sightseeing, date: s && s.date }))
+    ? sightseeingSchedule.map((s) => ({
+      sightseeing: s && s.sightseeing,
+      date: s && s.date,
+      time: s && typeof s.time === 'string' ? s.time.trim().slice(0, 5) : '',
+      private: Boolean(s && (s.private === true || s.private === 'true'))
+    }))
     : (Array.isArray(sightseeingIds) ? sightseeingIds : []).map((id) => ({ sightseeing: id }));
 
   const seen = new Set();
@@ -99,18 +109,53 @@ const normaliseSchedule = ({ sightseeingSchedule, sightseeingIds }, start, end, 
     const key = `${id}:${day}`;
     if (seen.has(key)) return;
     seen.add(key);
-    schedule.push({ sightseeing: id, date: dayToDate(day) });
+    schedule.push({ sightseeing: id, date: dayToDate(day), time: item.time || '', private: Boolean(item.private) });
   });
   return schedule;
 };
 
-// Tour packages list activities without days; spread them over the trip.
+// Tour packages list activities without days; spread them over the trip, each at its first
+// start time when it has start times.
 const buildPackageSchedule = (sightseeingIds, start, nights) => {
   const firstDay = dayNumber(start);
-  return (sightseeingIds || []).map((id, index) => ({
-    sightseeing: String(id && id._id ? id._id : id),
-    date: dayToDate(defaultActivityDay(index, firstDay, nights))
-  }));
+  return (sightseeingIds || []).map((id, index) => {
+    const entry = {
+      sightseeing: String(id && id._id ? id._id : id),
+      date: dayToDate(defaultActivityDay(index, firstDay, nights))
+    };
+    if (id && id.slots && id.slots.length) entry.time = id.slots[0].time;
+    return entry;
+  });
+};
+
+// The start time and price of one experience on the trip. With start times, the time asked for
+// (or the first one); a private trip is priced per group of `privateGroupSize`.
+const priceActivity = (activity, item, guests) => {
+  let time;
+  if (activity.slots && activity.slots.length) {
+    time = item.time || activity.slots[0].time;
+    if (!activity.slots.some((slot) => slot.time === time)) {
+      throw new BookingInputError(`Please choose one of the start times for ${activity.name}.`);
+    }
+  }
+  const isPrivate = Boolean(activity.privateOnly || item.private);
+  if (isPrivate && typeof activity.privatePrice !== 'number') {
+    throw new BookingInputError(`${activity.name} can't be booked as a private trip.`);
+  }
+  if (!isPrivate) {
+    return {
+      entry: { sightseeing: item.sightseeing, date: item.date, time, private: false },
+      price: activity.pricePerPerson * guests,
+      cost: costTimes(activity.costPerPerson, guests)
+    };
+  }
+  const groups = activity.privateGroupSize ? Math.ceil(guests / activity.privateGroupSize) : 1;
+  return {
+    entry: { sightseeing: item.sightseeing, date: item.date, time, private: true },
+    price: activity.privatePrice * groups,
+    cost: costTimes(activity.privateCost, groups),
+    groups
+  };
 };
 
 const optionalDate = (value, label) => {
@@ -183,6 +228,8 @@ const costTimes = (unitCost, ...quantities) => (typeof unitCost === 'number'
 // days; for experiences alone they are the experience day and the day after.
 const calculateTripPricing = async ({
   stayId,
+  roomTypeId,
+  mealPlan,
   numberOfRooms,
   transportationId,
   vehicleCount,
@@ -200,22 +247,37 @@ const calculateTripPricing = async ({
   const { start, end, nights } = parseStayDates(checkInDate, checkOutDate, { allowPast: allowPastDates });
 
   let stay = null;
+  let unit = null;
+  let meal = null;
   let rooms = 0;
   if (stayId) {
     if (!mongoose.isValidObjectId(String(stayId))) throw new BookingInputError('Please choose a valid stay.');
-    stay = await Stay.findOne({ _id: stayId, isActive: true }).select('+costPerNight');
+    stay = await Stay.findOne({ _id: stayId, isActive: true })
+      .select('+costPerNight +roomTypes.costPerNight +mealPlans.costPerPerson');
     if (!stay) throw new BookingInputError('The selected stay is no longer available.', 404);
+    const name = guestStayName(stay);
 
-    const occupancy = Math.max(1, stay.maxOccupancy || 1);
+    if (roomTypeId && !mongoose.isValidObjectId(String(roomTypeId))) throw new BookingInputError('Please choose a valid room.');
+    unit = unitFor(stay, roomTypeId);
+    if (!unit) throw new BookingInputError(`That room is no longer offered at ${name}. Please choose another.`, 404);
+    const where = unit.name ? `The ${unit.name} at ${name}` : name;
+
+    const occupancy = unit.maxOccupancy;
     const minRooms = Math.ceil(guests / occupancy);
     rooms = numberOfRooms === undefined || numberOfRooms === null || numberOfRooms === ''
       ? minRooms
       : parseRoomCount(numberOfRooms);
     if (rooms < minRooms) {
-      throw new BookingInputError(`${stay.name} sleeps up to ${occupancy} per room, so ${guests} travellers need at least ${minRooms} rooms.`);
+      throw new BookingInputError(`${where} sleeps up to ${occupancy} per room, so ${guests} travellers need at least ${minRooms} rooms.`);
     }
-    if (rooms > (stay.totalRooms || 1)) {
-      throw new BookingInputError(`${stay.name} has only ${stay.totalRooms || 1} room(s). Please choose fewer rooms or another stay.`);
+    if (rooms > unit.totalRooms) {
+      throw new BookingInputError(`${where} has only ${unit.totalRooms} room(s). Please choose fewer rooms or another ${unit.name ? 'room' : 'stay'}.`);
+    }
+
+    if (mealPlan) {
+      meal = mealPlanOf(stay, String(mealPlan));
+      if (!meal) throw new BookingInputError(`${MEAL_LABELS[mealPlan] || 'That meal plan'} is not offered at ${name}.`);
+      if (meal.plan === 'breakfast' && stay.breakfastIncluded) meal = null;
     }
   }
 
@@ -238,10 +300,13 @@ const calculateTripPricing = async ({
   const requestedSchedule = normaliseSchedule({ sightseeingSchedule, sightseeingIds }, start, end, { onFirstDay: !stay && !transportation });
   const activityIds = [...new Set(requestedSchedule.map((s) => s.sightseeing))];
   const activities = activityIds.length
-    ? await Sightseeing.find({ _id: { $in: activityIds }, isActive: true }).select('+costPerPerson')
+    ? await Sightseeing.find({ _id: { $in: activityIds }, isActive: true }).select('+costPerPerson +privateCost')
     : [];
   const activityById = new Map(activities.map((a) => [String(a._id), a]));
-  const schedule = requestedSchedule.filter((s) => activityById.has(s.sightseeing));
+  const pricedActivities = requestedSchedule
+    .filter((s) => activityById.has(s.sightseeing))
+    .map((s) => priceActivity(activityById.get(s.sightseeing), s, guests));
+  const schedule = pricedActivities.map((a) => a.entry);
   if (requestedSchedule.length && !schedule.length && !stay && !transportation) {
     throw new BookingInputError('The selected experience is no longer available.', 404);
   }
@@ -252,19 +317,25 @@ const calculateTripPricing = async ({
     throw new BookingInputError('Please choose something to book: a stay, a vehicle, an experience or a pickup.');
   }
 
-  const stayTotal = stay ? stay.pricePerNight * nights * rooms : 0;
+  const quote = stay ? stayQuote(stay, unit, nightsOf(start, end), rooms, guests, meal) : null;
+  const stayTotal = quote ? quote.roomTotal : 0;
+  const mealsTotal = quote ? quote.mealsTotal : 0;
   const transportationTotal = transportation ? transportation.pricePerDay * nights * vehicles : 0;
-  const sightseeingTotal = schedule.reduce((total, s) => total + activityById.get(s.sightseeing).pricePerPerson * guests, 0);
+  const sightseeingTotal = pricedActivities.reduce((total, a) => total + a.price, 0);
 
+  const vehicleCost = transportation ? costTimes(transportation.costPerDay, nights, vehicles) : 0;
   const costTotal = addCosts([
-    stay ? costTimes(stay.costPerNight, nights, rooms) : 0,
-    transportation ? costTimes(transportation.costPerDay, nights, vehicles) : 0,
-    ...schedule.map((s) => costTimes(activityById.get(s.sightseeing).costPerPerson, guests)),
+    quote ? quote.ownerCost : 0,
+    vehicleCost,
+    ...pricedActivities.map((a) => a.cost),
     airport.cost
   ]);
 
   return {
     stayId: stay ? stay._id : undefined,
+    roomTypeId: unit && unit.id ? unit.id : undefined,
+    roomTypeName: unit && unit.name ? unit.name : undefined,
+    mealPlan: meal ? meal.plan : undefined,
     numberOfRooms: rooms,
     transportationId: transportation ? transportation._id : undefined,
     vehicleCount: transportation ? vehicles : undefined,
@@ -278,12 +349,33 @@ const calculateTripPricing = async ({
     airportTransferDetails: airport.details,
     pricing: {
       stayTotal,
+      mealsTotal,
       transportationTotal,
       sightseeingTotal,
       airportTransfer: airport.total,
-      grandTotal: stayTotal + transportationTotal + sightseeingTotal + airport.total
+      grandTotal: stayTotal + mealsTotal + transportationTotal + sightseeingTotal + airport.total
     },
-    costTotal: costTotal === null ? undefined : costTotal
+    costTotal: costTotal === null ? undefined : costTotal,
+    // What we pay the stay's owner (rooms and meals), for the owner payout.
+    stayCost: quote && quote.ownerCost !== null ? quote.ownerCost : undefined,
+    // What we pay the vehicle's rental agency.
+    vehicleCost: transportation && vehicleCost !== null ? vehicleCost : undefined,
+    // Not saved with the booking: each night's price (seasons, weekends) and each experience's
+    // price, for the price preview.
+    breakdown: {
+      nights: quote ? quote.nightly.map(({ day, price, percent, label }) => ({ date: dayToDate(day), price, percent, label })) : [],
+      rooms,
+      roomTypeName: unit && unit.name ? unit.name : undefined,
+      mealsPerPerson: meal ? meal.pricePerPerson : undefined,
+      activities: pricedActivities.map((a) => ({
+        sightseeing: a.entry.sightseeing,
+        date: a.entry.date,
+        time: a.entry.time,
+        private: a.entry.private,
+        groups: a.groups,
+        price: a.price
+      }))
+    }
   };
 };
 
@@ -292,6 +384,7 @@ module.exports = {
   addCosts,
   costTimes,
   calculateTripPricing,
+  priceActivity,
   buildPackageSchedule,
   parseGuestCount,
   parseRoomCount,

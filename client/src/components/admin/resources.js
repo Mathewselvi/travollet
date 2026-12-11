@@ -3,13 +3,29 @@ import { GROUPS } from '../../utils/groups';
 // Everything the admin can add and edit, described once. The list page and the form are
 // generated from these descriptions, so every type behaves the same way.
 //
-// Field types: text, textarea, number, money, select, checkbox, list (one item per line),
-// images (several photos), image (one photo), ref (pick one of another type),
-// refMulti (pick several), checkboxGroup, duration (days + nights), itinerary (day-by-day plan).
-// `full: true` makes a field span the whole row of its form section.
-// Column types: name, category, tag, place, money, number, text, truncate, active, ref.
+// Field types: text, textarea, number, money, select, checkbox, date, coordinates ("lat, lng"),
+// list (one item per line), images (several photos), image (one photo), ref (pick one of another
+// type), refMulti (pick several), checkboxGroup, duration (days + nights), itinerary (day-by-day
+// plan) and rows (a list of small records, such as room types: `fields` describes one record,
+// with the types text, textarea, number, money, date, time, select, tags (comma separated),
+// images and monthDay ("MM-DD", every year)).
+// `full: true` makes a field span the whole row of its form section; `requiredUnless: 'rows field'`
+// skips `required` when that list has entries. A section's `note` is shown under its title.
+// Column types: name, category, tag, place, money, number, text, truncate, active, checked, ref.
 
 const ACTIVE = { name: 'isActive', label: 'Show on the website', type: 'checkbox', default: true };
+
+const choices = (pairs, empty = 'Not set') => [{ value: '', label: empty }, ...pairs.map(([value, label]) => ({ value, label }))];
+const PROPERTY_TYPES = [['homestay', 'Homestay'], ['resort', 'Resort'], ['hotel', 'Hotel'], ['cottage', 'Cottage'], ['villa', 'Villa'], ['tent', 'Tent / camp'], ['treehouse', 'Tree house'], ['bungalow', 'Bungalow']];
+const SIGNAL = [['good', 'Good'], ['patchy', 'Patchy'], ['none', 'None']];
+const MEAL_PLANS = [{ value: 'breakfast', label: 'Breakfast' }, { value: 'half_board', label: 'Breakfast & dinner' }, { value: 'full_board', label: 'All meals' }];
+
+// The team's own word on a place, shared by stays and experiences.
+const OUR_TAKE = [
+  { name: 'teamNote', label: 'Our Take', type: 'textarea', rows: 3, placeholder: 'e.g. The best sunrise balcony in Chinnakanal. Rooms are simple but spotless; the host cooks a great appam.', hint: 'Shown on the page as "Checked by Travollet". Be honest: it builds trust.' },
+  { name: 'headsUp', label: 'Before You Book', type: 'list', hint: 'One per line, e.g. 60 steps down to the cottages, Power cuts in heavy rain (backup for lights)' },
+  { name: 'lastVisitedOn', label: 'We Last Visited On', type: 'date', hint: 'Guests see "Visited by our team in Nov 2026".' }
+];
 
 const VEHICLE_TYPES = { cab_with_driver: 'Cab with driver', bike_rental: 'Bike rental', scooter_rental: 'Scooter rental' };
 
@@ -30,30 +46,119 @@ export const RESOURCES = [
     emptyText: 'Start by adding new accommodation options.',
     titleField: 'name',
     availability: true,
+    calendar: 'stay',
     active: { title: 'Available for Booking', text: 'Unchecking this removes the stay from customer search results.' },
     columns: [
-      { key: 'name', label: 'Property', type: 'name', image: 'images', sub: 'location' },
+      { key: 'name', label: 'Property', type: 'name', image: 'images', subFormat: (item) => [item.displayName && `Guests see "${item.displayName}"`, item.location].filter(Boolean).join(' · ') },
       { key: 'category', label: 'Category', type: 'category' },
       { key: 'pricePerNight', label: 'Price', type: 'money', unit: 'night', costKey: 'costPerNight' },
       { key: 'totalRooms', label: 'Rooms', type: 'number' },
+      { key: 'availabilityUpdatedAt', label: 'Calendar', type: 'checked' },
       { key: 'isActive', label: 'Status', type: 'active' }
     ],
     sections: [
-      { title: 'Basic Information', cols: 2, fields: ['name', 'category', 'location'] },
-      { title: 'Pricing & Capacity', cols: 2, fields: ['pricePerNight', 'costPerNight', 'maxOccupancy', 'totalRooms'] },
-      { title: 'Property Details', cols: 1, fields: ['description', 'amenities', 'images'] }
+      { title: 'Basic Information', cols: 2, fields: ['name', 'displayName', 'category', 'propertyType', 'location', 'distanceKm', 'driveMinutes'] },
+      { title: 'Pricing & Capacity', cols: 2, note: 'With room types below, the price, guests per room and total rooms are worked out from them.', fields: ['pricePerNight', 'costPerNight', 'maxOccupancy', 'totalRooms', 'weekendPercent', 'breakfastIncluded'] },
+      { title: 'Room Types', cols: 1, note: 'Optional. Add each kind of room with its own price and number of rooms: guests pick the room, and the calendar keeps track of each one.', fields: ['roomTypes'] },
+      { title: 'Meals & Seasons', cols: 1, fields: ['mealPlans', 'seasons'] },
+      { title: 'Property Details', cols: 1, fields: ['description', 'amenities', 'images'] },
+      { title: 'Good to Know', cols: 2, note: 'What guests ask before booking a hill stay. Shown on the stay page.', fields: ['checkInTime', 'checkOutTime', 'view', 'heater', 'hotWater', 'roadAccess', 'mobileSignal', 'wifi', 'houseRules', 'childPolicy'] },
+      { title: 'Our Take', cols: 1, note: 'Your honest word on the place. Big booking sites only have strangers\' reviews: this is what makes Travollet different.', fields: ['teamNote', 'headsUp', 'lastVisitedOn'] },
+      { title: 'Private: Location & Owner', cols: 2, note: 'Only you see these. Guests get the real name, address, map and arrival note once you confirm, and the front desk phone from the day before check-in. Owners never see guest contacts or your prices.', fields: ['address', 'mapLink', 'coordinates', 'arrivalNote', 'frontDeskPhone', 'ownerName', 'ownerPhone', 'ownerWhatsapp', 'payoutDetails'] }
     ],
     fields: [
-      { name: 'name', label: 'Property Name', type: 'text', required: true, full: true, placeholder: 'e.g. Tea Valley Resort' },
+      { name: 'name', label: 'Property Name', type: 'text', required: true, full: true, placeholder: 'e.g. Tea Valley Resort', hint: 'The real name. Guests see it once their booking is confirmed.' },
+      { name: 'displayName', label: 'Name Guests See', type: 'text', full: true, placeholder: 'e.g. Misty Valley Cottages, Chinnakanal', hint: 'Optional. Shown instead of the real name until you confirm, so guests can\'t look the owner up and book around you.' },
       { name: 'category', label: 'Category', type: 'select', required: true, default: 'basic', options: [{ value: 'basic', label: 'Basic' }, { value: 'premium', label: 'Premium' }, { value: 'luxury', label: 'Luxury' }] },
-      { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'e.g. Chithirapuram, Munnar' },
-      { name: 'pricePerNight', label: 'Price per Night', type: 'money', required: true, hint: 'For one room' },
+      { name: 'propertyType', label: 'Property Type', type: 'select', options: choices(PROPERTY_TYPES) },
+      { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'e.g. Chithirapuram, Munnar', hint: 'The area guests see. Keep the exact address for the private section.' },
+      { name: 'distanceKm', label: 'Distance from Munnar Town (km)', type: 'number', decimals: true, max: 500, placeholder: 'e.g. 12' },
+      { name: 'driveMinutes', label: 'Drive from Munnar Town (minutes)', type: 'number', max: 1440, placeholder: 'e.g. 35', hint: 'Hill roads are slow: guests plan by minutes, not km.' },
+      { name: 'pricePerNight', label: 'Price per Night', type: 'money', required: true, requiredUnless: 'roomTypes', hint: 'For one room' },
       { name: 'costPerNight', label: 'Your Cost per Night', type: 'money', hint: `What the owner charges you for one room, to work out your profit. Only you see this.` },
       { name: 'maxOccupancy', label: 'Guests per Room', type: 'number', required: true, min: 1, default: 2, hint: 'Most guests one room can take' },
       { name: 'totalRooms', label: 'Total Rooms', type: 'number', required: true, min: 1, default: 1, hint: 'Rooms you can sell (total inventory)' },
+      { name: 'weekendPercent', label: 'Weekend Extra (%)', type: 'number', max: 500, placeholder: 'e.g. 20', hint: 'Added to Friday and Saturday nights. Season prices below replace it.' },
+      { name: 'breakfastIncluded', label: 'Breakfast included', type: 'checkbox', hint: 'The room price already has breakfast in it.' },
+      {
+        name: 'roomTypes',
+        label: 'Room Types',
+        itemLabel: 'Room',
+        addLabel: 'Add a Room Type',
+        type: 'rows',
+        full: true,
+        cols: 5,
+        emptyText: 'No room types: the stay sells one kind of room at the price above.',
+        titleOf: (row) => row.name,
+        fields: [
+          { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Valley View Room', wide: true },
+          { name: 'pricePerNight', label: 'Price / night', type: 'money', required: true },
+          { name: 'costPerNight', label: 'Your cost / night', type: 'money' },
+          { name: 'maxOccupancy', label: 'Guests per room', type: 'number', required: true, min: 1, default: 2 },
+          { name: 'totalRooms', label: 'Rooms', type: 'number', required: true, min: 1, default: 1 },
+          { name: 'bed', label: 'Beds', type: 'text', placeholder: 'e.g. 1 king bed' },
+          { name: 'features', label: 'Features (comma separated)', type: 'tags', placeholder: 'Balcony, Valley view, Bathtub', wide: true },
+          { name: 'images', label: 'Room photos', type: 'images', wide: true, hint: 'Optional. The stay photos are used when empty.' }
+        ]
+      },
+      {
+        name: 'mealPlans',
+        label: 'Meal Plans',
+        itemLabel: 'Meal plan',
+        addLabel: 'Add a Meal Plan',
+        type: 'rows',
+        full: true,
+        cols: 3,
+        unique: 'plan',
+        uniqueLabel: 'meal plan',
+        hint: 'Optional meals guests can add, priced per guest per night.',
+        fields: [
+          { name: 'plan', label: 'Meals', type: 'select', required: true, default: 'breakfast', options: MEAL_PLANS },
+          { name: 'pricePerPerson', label: 'Price / guest / night', type: 'money', required: true },
+          { name: 'costPerPerson', label: 'Your cost / guest / night', type: 'money' }
+        ]
+      },
+      {
+        name: 'seasons',
+        label: 'Season Prices',
+        itemLabel: 'Season',
+        addLabel: 'Add a Season',
+        type: 'rows',
+        full: true,
+        cols: 4,
+        hint: 'Christmas, Onam, summer holidays: a percentage on top of the room price (and of your cost). Use a minus for a discount, e.g. -15 in the monsoon.',
+        titleOf: (row) => row.label,
+        check: (row) => (row.from && row.to && row.to < row.from ? 'the last day is before the first.' : null),
+        fields: [
+          { name: 'label', label: 'Name', type: 'text', placeholder: 'e.g. Christmas & New Year' },
+          { name: 'from', label: 'First night', type: 'date', required: true },
+          { name: 'to', label: 'Last night', type: 'date', required: true },
+          { name: 'percent', label: '% on top', type: 'number', required: true, min: -90, max: 500, placeholder: 'e.g. 40' }
+        ]
+      },
       { name: 'description', label: 'Description', type: 'textarea', rows: 4, placeholder: 'Describe the property...' },
       { name: 'amenities', label: 'Amenities', type: 'list', hint: 'One per line, e.g. WiFi, Hot water, Breakfast' },
       { name: 'images', label: 'Photos', type: 'images', required: true, hint: '3+ photos look best.' },
+      { name: 'checkInTime', label: 'Check-in Time', type: 'text', placeholder: 'e.g. 12:00 PM' },
+      { name: 'checkOutTime', label: 'Check-out Time', type: 'text', placeholder: 'e.g. 11:00 AM' },
+      { name: 'view', label: 'View', type: 'text', placeholder: 'e.g. Tea gardens and Anamudi peak' },
+      { name: 'heater', label: 'Room Heater', type: 'select', options: choices([['in_room', 'Heater in the room'], ['on_request', 'Heater on request'], ['none', 'No heater']]) },
+      { name: 'hotWater', label: 'Hot Water', type: 'select', options: choices([['always', 'All day'], ['fixed_hours', 'At set hours'], ['none', 'No hot water']]) },
+      { name: 'roadAccess', label: 'Road to the Door', type: 'select', options: choices([['car_to_door', 'A car reaches the door'], ['short_walk', 'Short walk from the road'], ['jeep_only', 'Jeep only for the last stretch']]) },
+      { name: 'mobileSignal', label: 'Mobile Signal', type: 'select', options: choices(SIGNAL) },
+      { name: 'wifi', label: 'WiFi', type: 'select', options: choices(SIGNAL) },
+      { name: 'houseRules', label: 'House Rules', type: 'list', hint: 'One per line, e.g. No loud music after 10 PM' },
+      { name: 'childPolicy', label: 'Children', type: 'textarea', rows: 2, placeholder: 'e.g. Children under 5 stay free without an extra bed.' },
+      ...OUR_TAKE,
+      { name: 'address', label: 'Full Address', type: 'textarea', rows: 2 },
+      { name: 'mapLink', label: 'Google Maps Link', type: 'text', placeholder: 'https://maps.app.goo.gl/…', hint: 'Its position is used for the map when the next field is empty.' },
+      { name: 'coordinates', label: 'Exact Position', type: 'coordinates', hint: 'Guests only see the area (about 1 km) until you confirm.' },
+      { name: 'frontDeskPhone', label: 'Front Desk Phone', type: 'text', placeholder: 'e.g. 94470 12345', hint: 'Sent to confirmed guests from the day before check-in.' },
+      { name: 'arrivalNote', label: 'Arrival Note', type: 'textarea', rows: 3, full: true, placeholder: 'e.g. Turn left after the Lockhart tea factory gate; park near the blue shed. Ask for Biju.', hint: 'Sent to guests once you confirm.' },
+      { name: 'ownerName', label: 'Owner Name', type: 'text' },
+      { name: 'ownerPhone', label: 'Owner Phone', type: 'text' },
+      { name: 'ownerWhatsapp', label: 'Owner WhatsApp', type: 'text', hint: 'For the "Ask the owner" button on bookings. The phone is used when empty.' },
+      { name: 'payoutDetails', label: 'How You Pay the Owner', type: 'text', placeholder: 'e.g. UPI owner@okbank, or bank account details' },
       ACTIVE
     ]
   },
@@ -63,7 +168,7 @@ export const RESOURCES = [
     navLabel: 'Transport',
     icon: 'transport',
     heading: 'Manage Transportation',
-    subtitle: 'Add and manage vehicle options (priced per day)',
+    subtitle: 'Scooties, bikes and cabs, priced per day',
     addLabel: 'Add New Vehicle',
     createText: 'Add a new vehicle to the fleet.',
     editText: 'Update vehicle details.',
@@ -72,27 +177,46 @@ export const RESOURCES = [
     emptyText: 'Start by adding new vehicle options.',
     titleField: 'name',
     availability: true,
+    calendar: 'vehicle',
     active: { title: 'Available for Booking', text: 'Unchecking this removes the vehicle from customer search results.' },
     columns: [
-      { key: 'name', label: 'Vehicle', type: 'name', image: 'images', subFormat: (item) => `${item.totalQuantity || 1} in your fleet` },
-      { key: 'type', label: 'Type', type: 'tag', format: (v) => VEHICLE_TYPES[v] || v },
+      { key: 'name', label: 'Vehicle', type: 'name', image: 'images', subFormat: (item) => `${VEHICLE_TYPES[item.type] || item.type} · ${item.totalQuantity || 1} in total` },
       { key: 'pricePerDay', label: 'Price/Day', type: 'money', costKey: 'costPerDay' },
-      { key: 'features', label: 'Features', type: 'truncate', wideOnly: true, format: (v) => (v || []).join(', ') },
+      { key: 'agency', label: 'Agency', type: 'truncate', format: (v) => v?.name },
+      { key: 'availabilityUpdatedAt', label: 'Calendar', type: 'checked' },
       { key: 'isActive', label: 'Status', type: 'active' }
     ],
     sections: [
-      { title: 'Vehicle Information', cols: 3, fields: ['name', 'type', 'pricePerDay', 'costPerDay', 'totalQuantity'] },
-      { title: 'Details & Media', cols: 1, fields: ['features', 'description', 'images'] }
+      { title: 'Vehicle Information', cols: 3, fields: ['name', 'type', 'pricePerDay', 'costPerDay', 'totalQuantity', 'agency'] },
+      { title: 'Details & Media', cols: 1, fields: ['images', 'description', 'features'] },
+      { title: 'Good to Know', cols: 2, note: 'What riders ask before renting. Shown on its page; leave out what you don\'t know.', fields: ['engineCc', 'gear', 'seats', 'helmets', 'rentalDay', 'handover', 'kmPerDay', 'extraKmPrice', 'deposit', 'minAge', 'fuelNote', 'documents'] },
+      { title: 'Our Take', cols: 1, note: 'Your honest word on it, shown on its page.', fields: ['teamNote', 'headsUp'] },
+      { title: 'For Confirmed Guests', cols: 1, fields: ['handoverNote'] }
     ],
     fields: [
       { name: 'name', label: 'Vehicle Name', type: 'text', required: true, full: true, placeholder: 'e.g. Royal Enfield Classic 350' },
       { name: 'type', label: 'Type', type: 'select', required: true, default: 'cab_with_driver', options: Object.entries(VEHICLE_TYPES).map(([value, label]) => ({ value, label })) },
       { name: 'pricePerDay', label: 'Price per Day', type: 'money', required: true },
-      { name: 'costPerDay', label: 'Your Cost per Day', type: 'money', hint: 'What the rental or driver charges you. Only you see this.' },
-      { name: 'totalQuantity', label: 'Total Units', type: 'number', required: true, min: 1, default: 1, hint: 'Total fleet size' },
-      { name: 'features', label: 'Features', type: 'list', hint: 'One per line, e.g. GPS, Insurance, Helmet included' },
+      { name: 'costPerDay', label: 'Your Cost per Day', type: 'money', hint: 'What the agency or driver charges you. Only you see this.' },
+      { name: 'totalQuantity', label: 'How Many They Have', type: 'number', required: true, min: 1, default: 1, hint: 'All of this model, free or not. The calendar keeps track of which are out.' },
+      { name: 'agency', label: 'Bike Agency', type: 'ref', resource: 'agencies', hint: 'Who it comes from. Only you see this. Two agencies have the same model? Add it once for each.' },
+      { name: 'features', label: 'Features', type: 'list', hint: 'One per line, e.g. Helmet included, Phone holder, Rain jacket' },
       { name: 'description', label: 'Description', type: 'textarea', rows: 4, placeholder: 'Vehicle condition, rules, etc.' },
       { name: 'images', label: 'Images', type: 'images', hint: '3+ photos look best.' },
+      { name: 'engineCc', label: 'Engine (cc)', type: 'number', max: 3000, placeholder: 'e.g. 110' },
+      { name: 'gear', label: 'Gears', type: 'select', options: choices([['automatic', 'Automatic (no gears)'], ['manual', 'Manual gears']]) },
+      { name: 'seats', label: 'Seats', type: 'number', min: 1, max: 60, placeholder: 'e.g. 2' },
+      { name: 'helmets', label: 'Helmets Given', type: 'number', max: 10, placeholder: 'e.g. 2' },
+      { name: 'rentalDay', label: 'One Day Means', type: 'text', placeholder: 'e.g. 24 hours, or 8 AM to 8 PM' },
+      { name: 'handover', label: 'Getting the Keys', type: 'select', options: choices([['to_stay', "Brought to the guest's stay"], ['collect', 'Guest collects it in Munnar'], ['both', 'Either way']]) },
+      { name: 'kmPerDay', label: 'Kilometres per Day', type: 'number', max: 2000, placeholder: 'Empty when there is no limit' },
+      { name: 'extraKmPrice', label: 'Price per Extra Km', type: 'money' },
+      { name: 'deposit', label: 'Refundable Deposit', type: 'money', hint: 'Guests give it in person when they get the keys.' },
+      { name: 'minAge', label: "Rider's Minimum Age", type: 'number', max: 99, placeholder: 'e.g. 18' },
+      { name: 'fuelNote', label: 'Fuel', type: 'text', placeholder: 'e.g. Return with the same fuel' },
+      { name: 'documents', label: 'What Guests Must Bring', type: 'list', hint: 'One per line, e.g. Driving licence, Aadhaar or passport' },
+      ...OUR_TAKE.filter((f) => f.name !== 'lastVisitedOn'),
+      { name: 'handoverNote', label: 'Pickup Note', type: 'textarea', rows: 3, placeholder: 'e.g. Biju brings it to your stay by 9 AM. Keep your licence ready.', hint: 'Sent to guests once you confirm.' },
       ACTIVE
     ]
   },
@@ -116,25 +240,97 @@ export const RESOURCES = [
       { key: 'name', label: 'Activity', type: 'name', image: 'images', sub: 'location' },
       { key: 'duration', label: 'Duration', type: 'text' },
       { key: 'pricePerPerson', label: 'Price/Person', type: 'money', costKey: 'costPerPerson' },
-      { key: 'maxSlotsPerDay', label: 'Places/Day', type: 'number', wideOnly: true },
+      { key: 'maxSlotsPerDay', label: 'Places/Day', type: 'number', wideOnly: true, format: (v, item) => (item.slots?.length ? item.slots.reduce((sum, s) => sum + s.capacity, 0) : v) },
       { key: 'isActive', label: 'Status', type: 'active' }
     ],
     sections: [
-      { title: 'Activity Information', cols: 2, fields: ['name', 'duration', 'pricePerPerson', 'costPerPerson', 'location'] },
-      { title: 'Details & Media', cols: 1, fields: ['description', 'highlights', 'included', 'images'] },
-      { title: 'Capacity & Availability', cols: 2, fields: ['maxSlotsPerDay'] }
+      { title: 'Activity Information', cols: 2, fields: ['name', 'duration', 'durationHours', 'pricePerPerson', 'costPerPerson', 'location', 'difficulty', 'minAge'] },
+      { title: 'Details & Media', cols: 1, fields: ['description', 'highlights', 'included', 'notIncluded', 'images'] },
+      { title: 'Start Times & Capacity', cols: 1, note: 'With start times, guests pick a time and each time has its own places. Without them, the daily capacity is used.', fields: ['maxSlotsPerDay', 'slots'] },
+      { title: 'Private Trips', cols: 2, note: 'Optional. A group books the whole jeep or guide for themselves at one price per group.', fields: ['privatePrice', 'privateCost', 'privateGroupSize', 'privateOnly'] },
+      { title: 'The Plan, Stop by Stop', cols: 1, fields: ['timeline'] },
+      { title: 'Good to Know', cols: 2, fields: ['whatToBring', 'notSuitableFor', 'hotelPickup', 'pickupNote', 'bestTime', 'rainPlan', 'closedSeasons'] },
+      { title: 'Our Take', cols: 1, note: 'Your honest word on the experience: when to go, what to skip, what surprised you.', fields: ['teamNote', 'headsUp', 'lastVisitedOn'] },
+      { title: 'Private: Meeting Point & Operator', cols: 2, note: 'Only you see these. Confirmed guests get the meeting point and the map.', fields: ['meetingPoint', 'coordinates', 'operatorName', 'operatorPhone'] }
     ],
     fields: [
       { name: 'name', label: 'Activity Name', type: 'text', required: true, full: true, placeholder: 'e.g. Kolukkumalai Jeep Safari' },
       { name: 'duration', label: 'Duration', type: 'text', required: true, placeholder: 'e.g. 2 hours' },
+      { name: 'durationHours', label: 'Duration in Hours', type: 'number', decimals: true, max: 72, placeholder: 'e.g. 2.5', hint: 'For sorting and filters.' },
       { name: 'pricePerPerson', label: 'Price per Person', type: 'money', required: true },
       { name: 'costPerPerson', label: 'Your Cost per Person', type: 'money', hint: 'What the operator charges you. Only you see this.' },
-      { name: 'location', label: 'Location', type: 'text', required: true, full: true, placeholder: 'Meeting point or area' },
+      { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'The area, e.g. Suryanelli', hint: 'The exact meeting point goes in the private section.' },
+      { name: 'difficulty', label: 'Difficulty', type: 'select', options: choices([['easy', 'Easy'], ['moderate', 'Moderate'], ['challenging', 'Challenging']]) },
+      { name: 'minAge', label: 'Minimum Age', type: 'number', max: 99, placeholder: 'e.g. 6' },
       { name: 'description', label: 'Description', type: 'textarea', required: true, rows: 4, placeholder: 'Detailed description of the activity...' },
       { name: 'highlights', label: 'Highlights', type: 'list', hint: 'One per line, e.g. Sunrise views' },
       { name: 'included', label: "What's Included", type: 'list', hint: 'One per line, e.g. Guide, Entry tickets' },
+      { name: 'notIncluded', label: 'Not Included', type: 'list', hint: 'One per line, e.g. Breakfast, Camera fee' },
       { name: 'images', label: 'Images', type: 'images', hint: '3+ photos look best.' },
-      { name: 'maxSlotsPerDay', label: 'Daily Capacity', type: 'number', required: true, min: 1, default: 20, hint: 'Max people per day' },
+      { name: 'maxSlotsPerDay', label: 'Daily Capacity', type: 'number', required: true, min: 1, default: 20, hint: 'Max people per day (when there are no start times)' },
+      {
+        name: 'slots',
+        label: 'Start Times',
+        itemLabel: 'Start time',
+        addLabel: 'Add a Start Time',
+        type: 'rows',
+        full: true,
+        cols: 3,
+        unique: 'time',
+        uniqueLabel: 'start time',
+        emptyText: 'No start times: guests just pick the day.',
+        fields: [
+          { name: 'time', label: 'Starts at', type: 'time', required: true },
+          { name: 'label', label: 'Name (optional)', type: 'text', placeholder: 'e.g. Sunrise' },
+          { name: 'capacity', label: 'Places', type: 'number', required: true, min: 1, default: 12 }
+        ]
+      },
+      { name: 'privatePrice', label: 'Private Trip Price', type: 'money', hint: 'For one group' },
+      { name: 'privateCost', label: 'Your Cost per Private Trip', type: 'money', hint: 'Only you see this.' },
+      { name: 'privateGroupSize', label: 'Group Size', type: 'number', min: 1, max: 100, placeholder: 'e.g. 6', hint: 'Most people in one private trip (a jeep\'s seats). Bigger groups pay for two.' },
+      { name: 'privateOnly', label: 'Private trips only', type: 'checkbox', hint: 'Never shared with other guests.' },
+      {
+        name: 'timeline',
+        label: 'Stops',
+        itemLabel: 'Stop',
+        addLabel: 'Add a Stop',
+        type: 'rows',
+        full: true,
+        cols: 3,
+        emptyText: 'No stops added.',
+        fields: [
+          { name: 'time', label: 'Time', type: 'text', placeholder: 'e.g. 05:30' },
+          { name: 'title', label: 'What happens', type: 'text', required: true, placeholder: 'e.g. Jeep leaves Suryanelli', wide: false },
+          { name: 'description', label: 'Details', type: 'text', placeholder: 'Optional' }
+        ]
+      },
+      { name: 'whatToBring', label: 'What to Bring', type: 'list', hint: 'One per line, e.g. A warm jacket, Cash for tea' },
+      { name: 'notSuitableFor', label: 'Not Suitable For', type: 'list', hint: 'One per line, e.g. Back problems, Pregnant travellers' },
+      { name: 'hotelPickup', label: 'Pickup from the stay', type: 'checkbox', hint: 'We pick guests up from where they stay.' },
+      { name: 'pickupNote', label: 'Pickup Note', type: 'text', placeholder: 'e.g. Free within 10 km of Munnar town' },
+      { name: 'bestTime', label: 'Best Time', type: 'text', placeholder: 'e.g. September to February, clear mornings' },
+      { name: 'rainPlan', label: 'If It Rains', type: 'textarea', rows: 2, placeholder: 'e.g. Jeeps run in light rain; in heavy rain we move you to another day or refund.' },
+      {
+        name: 'closedSeasons',
+        label: 'Closed Every Year',
+        itemLabel: 'Closed season',
+        addLabel: 'Add a Closed Season',
+        type: 'rows',
+        full: true,
+        cols: 3,
+        hint: 'e.g. Eravikulam closes for the Nilgiri tahr calving season, 1 Feb to 31 Mar.',
+        emptyText: 'Open all year.',
+        fields: [
+          { name: 'from', label: 'From', type: 'monthDay', required: true },
+          { name: 'to', label: 'Until', type: 'monthDay', required: true },
+          { name: 'reason', label: 'Why', type: 'text', placeholder: 'e.g. Calving season' }
+        ]
+      },
+      ...OUR_TAKE,
+      { name: 'meetingPoint', label: 'Exact Meeting Point', type: 'textarea', rows: 2, full: true, placeholder: 'e.g. Suryanelli junction, in front of the KSEB office' },
+      { name: 'coordinates', label: 'Meeting Point Position', type: 'coordinates', hint: 'Or paste a Google Maps link.' },
+      { name: 'operatorName', label: 'Operator Name', type: 'text' },
+      { name: 'operatorPhone', label: 'Operator Phone', type: 'text' },
       ACTIVE
     ]
   },

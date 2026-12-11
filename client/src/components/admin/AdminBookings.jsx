@@ -4,7 +4,7 @@ import { adminAPI, catalogAPI } from '../../utils/api';
 import { confirmDialog } from '../../utils/confirm';
 import { toast } from '../../utils/toast';
 import {
-  addDaysInput, bookingDates, bookingRef, formatDate, formatDateTime, formatMoney, plural, stayLength, todayInput
+  addDaysInput, bookingDates, bookingRef, formatDate, formatDateTime, formatMoney, mealLabel, plural, stayLength, timeAgo, timeLabel, todayInput
 } from '../../utils/format';
 import { formatPhone, telLink, whatsappLink } from '../../utils/contact';
 import {
@@ -17,6 +17,8 @@ import {
 import useAsync from '../../utils/useAsync';
 
 const loadBookings = () => adminAPI.getAllBookings().then((r) => r.data);
+const loadOwnerInfo = ([id, part]) => adminAPI.getBookingOwner(id, part).then((r) => r.data);
+const loadOtherVehicles = (id) => adminAPI.getBookingVehicles(id).then((r) => r.data);
 const loadCatalog = () => Promise.all(['tour-packages', 'stays', 'transportation', 'sightseeing'].map((p) => catalogAPI.list(p).then((r) => r.data)))
   .then(([packages, stays, vehicles, activities]) => ({ packages, stays, vehicles, activities }));
 
@@ -71,7 +73,7 @@ const withForce = async (action, label) => {
     if (error.response?.status === 409 && error.response.data?.canForce) {
       const go = await confirmDialog({
         title: 'This may be fully booked',
-        message: `${error.response.data.message}\n\n${label} anyway? Only do this if you have checked with the property.`,
+        message: `${error.response.data.message}\n\n${label} anyway? Only do this if you have checked with the owner or agency.`,
         confirmText: `${label} anyway`,
         danger: true
       });
@@ -141,12 +143,34 @@ const TotalCell = ({ booking }) => {
   );
 };
 
+// The partners of a booking: the stay's owner, and the rental agency its bike comes from.
+const PARTNERS = {
+  stay: { title: 'Stay Owner', who: 'owner', yes: 'Yes, they can host', no: 'No, they cannot host', short: ['Yes, can host', 'No, cannot host'] },
+  vehicle: { title: 'Bike Agency', who: 'agency', yes: 'Yes, it is free', no: 'No, it is out', short: ['Yes, it is free', 'No, it is out'] }
+};
+
+// Whether the stay's owner or the bike's agency has said yes to this request.
+const OwnerState = ({ part, reply, askedAt }) => {
+  const { who, short } = PARTNERS[part];
+  const name = who === 'owner' ? 'Owner' : 'Agency';
+  if (reply) {
+    return (
+      <div className={`text-[11px] font-bold mt-1 ${reply.answer === 'yes' ? 'text-green-700' : 'text-red-600'}`}>
+        {name}: {reply.answer === 'yes' ? short[0] : short[1]}
+      </div>
+    );
+  }
+  return <div className="text-[11px] text-gray-400 mt-1">{askedAt ? `${name} asked ${timeAgo(askedAt)}, no answer yet` : `${name} not asked yet`}</div>;
+};
+
 const StatusCell = ({ booking }) => (
   <div>
     <span className={`${PILL} ${getStatusColor(booking)}`}>{getStatusLabel(booking)}</span>
     {booking.status === 'booked' && booking.requestExpiresAt && (
       <div className="text-[11px] text-gray-400 mt-1">Hold {isExpiredRequest(booking) ? 'ended' : 'until'} {formatDateTime(booking.requestExpiresAt)}</div>
     )}
+    {booking.status === 'booked' && booking.stayId && <OwnerState part="stay" reply={booking.ownerReply} askedAt={booking.ownerAskedAt} />}
+    {booking.status === 'booked' && booking.transportationId?.agency && <OwnerState part="vehicle" reply={booking.vehicleReply} askedAt={booking.vehicleAskedAt} />}
     {booking.specialRequests && <div className="text-[11px] text-gray-500 mt-1 max-w-[180px] truncate" title={booking.specialRequests}>“{booking.specialRequests}”</div>}
   </div>
 );
@@ -307,6 +331,229 @@ const PaymentsSection = ({ booking: b, onChanged, onRecord, onInvoice }) => {
   );
 };
 
+// Puts a booking on another bike, usually another agency's when the first one says no. The
+// customer keeps the price they were given.
+const MoveVehicle = ({ booking: b, onMoved }) => {
+  const [open, setOpen] = useState(false);
+  const { data: vehicles, loading } = useAsync(open ? b._id : null, loadOtherVehicles);
+  const [picked, setPicked] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  if (!open) {
+    return <button type="button" onClick={() => setOpen(true)} className="px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold text-black hover:bg-white">Give Another Bike</button>;
+  }
+  const others = (vehicles || []).filter((v) => !v.current);
+  const move = async () => {
+    setSaving(true);
+    const moved = await withForce(async (force) => {
+      const { data } = await adminAPI.moveBookingVehicle(b._id, picked, force);
+      toast.success(data.message);
+    }, 'Move');
+    setSaving(false);
+    if (moved) {
+      setOpen(false);
+      setPicked('');
+      onMoved();
+    }
+  };
+
+  return (
+    <div className="space-y-2 w-full">
+      <label htmlFor="move-vehicle" className="block text-xs font-bold text-gray-600">Give another bike for these dates</label>
+      {loading && !vehicles ? <p className="text-xs text-gray-400">Loading…</p> : !others.length ? <p className="text-xs text-gray-500">There are no other vehicles yet.</p> : (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <select id="move-vehicle" value={picked} onChange={(e) => setPicked(e.target.value)} className={M_INPUT}>
+            <option value="">Choose…</option>
+            {others.map((v) => (
+              <option key={v._id} value={v._id}>
+                {v.name}{v.agency ? ` · ${v.agency}` : ''} · {v.enough ? `${v.free} free` : v.free > 0 ? `only ${v.free} free` : 'all out'}{v.cost !== null ? ` · costs us ${formatMoney(v.cost)}` : ''}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={move} disabled={saving || !picked} className="px-3 py-2 bg-black text-white rounded-lg text-xs font-bold hover:bg-gray-800 disabled:opacity-40 shrink-0">
+            {saving ? 'Moving…' : 'Move Booking'}
+          </button>
+        </div>
+      )}
+      <p className="text-xs text-gray-400">The customer pays the same price. If the kind of bike changes, tell them first.</p>
+    </div>
+  );
+};
+
+// The stay's owner (`part` 'stay') or the bike's rental agency ('vehicle'): ask whether they can
+// take it (WhatsApp or email, never with the guest's contacts or our price), note their answer,
+// and record what we paid them.
+const OwnerSection = ({ booking: b, part, onChanged }) => {
+  const { data: info, error, reload } = useAsync([b._id, part], loadOwnerInfo);
+  const { title, who, yes, no } = PARTNERS[part];
+  const bike = part === 'vehicle';
+  const [answer, setAnswer] = useState('yes');
+  const [note, setNote] = useState('');
+  const [payout, setPayout] = useState(null);
+  const [busy, setBusy] = useState('');
+
+  if (error) return null;
+  if (!info) return <section><h3 className={SECTION}>{title}</h3><p className="text-sm text-gray-400">Loading…</p></section>;
+
+  const run = async (what, call) => {
+    setBusy(what);
+    try {
+      const { data } = await call();
+      toast.success(data.message);
+      reload();
+      onChanged();
+      return true;
+    } catch (err) {
+      toast.error(err);
+      return false;
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const askOnWhatsApp = () => {
+    window.open(info.whatsappLink, '_blank', 'noopener,noreferrer');
+    run('whatsapp', () => adminAPI.askOwner(b._id, 'whatsapp', part));
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(info.replyLink);
+      toast.success(`Answer link copied. The ${who} can tap Yes or No without signing in.`);
+    } catch {
+      toast.error('Could not copy the link.');
+    }
+  };
+
+  const form = payout || { amount: String(info.stayCost ?? ''), paidOn: todayInput(), method: 'upi', reference: '', notifyOwner: info.accounts.length > 0 };
+  const setForm = (changes) => setPayout({ ...form, ...changes });
+  const savePayout = async (event) => {
+    event.preventDefault();
+    if (await run('payout', () => adminAPI.saveOwnerPayout(b._id, { ...form, amount: Number(form.amount) }, part))) setPayout(null);
+  };
+  const request = b.status === 'booked';
+  const canPay = ['confirmed', 'completed'].includes(b.status);
+  const reply = info.reply;
+
+  // A vehicle that comes from no agency (a driver you call yourself): nobody to ask here.
+  if (bike && !info.agencyName) {
+    return (
+      <section>
+        <h3 className={SECTION}>{title} (only admins see this)</h3>
+        <div className="bg-gray-50 rounded-lg p-4 space-y-3 text-sm">
+          <p className="text-gray-600">{info.stayName} is not linked to an agency. Link it in Bike Agencies, so you can ask them from here.</p>
+          {(request || b.status === 'confirmed') && <MoveVehicle booking={b} onMoved={() => { reload(); onChanged(); }} />}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section>
+      <h3 className={SECTION}>{title} (only admins see this)</h3>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+        <div className="space-y-3 text-sm">
+          <p>
+            <span className="font-bold text-black">{bike ? info.agencyName : info.ownerName || 'Owner name not set'}</span>
+            {bike && info.ownerName && <> · {info.ownerName}</>}
+            {info.ownerPhone && <> · <a href={telLink(info.ownerPhone)} className="hover:underline">{formatPhone(info.ownerPhone)}</a></>}
+          </p>
+          <p className="text-gray-600">{bike ? vehicleLabel(b) : info.stayName}{!bike && b.stayId?.displayName ? ` (guests see "${b.stayId.displayName}")` : ''}</p>
+          <p className="text-xs text-gray-500">
+            {info.accounts.length
+              ? `${bike ? 'Panel login' : 'Owner portal'}: ${info.accounts.map((a) => a.name).join(', ')}`
+              : bike
+                ? 'No panel login yet. Add their email in Bike Agencies so they can answer and update their bikes themselves.'
+                : 'No owner portal account. Add one under Owners so they can answer and block dates themselves.'}
+          </p>
+
+          {request && (
+            <div className="bg-gray-50 rounded-lg p-4 space-y-3">
+              <p className="font-medium text-black">
+                {reply ? (
+                  <span className={reply.answer === 'yes' ? 'text-green-700' : 'text-red-600'}>
+                    {reply.answer === 'yes' ? `✓ ${yes}` : `✕ ${no}`}
+                  </span>
+                ) : info.askedAt ? `Asked ${timeAgo(info.askedAt)}, no answer yet` : 'Not asked yet'}
+              </p>
+              {reply && (
+                <p className="text-xs text-gray-500">
+                  {reply.by === 'owner' ? `Answered by the ${who}` : 'Noted by the team'} {formatDateTime(reply.at)}{reply.note ? `: "${reply.note}"` : ''}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {info.whatsappLink && <button type="button" onClick={askOnWhatsApp} disabled={Boolean(busy)} className="px-3 py-2 bg-green-600 text-white rounded-lg text-xs font-bold hover:bg-green-700 disabled:opacity-50">Ask on WhatsApp</button>}
+                <button type="button" onClick={() => run('email', () => adminAPI.askOwner(b._id, 'email', part))} disabled={Boolean(busy) || !info.accounts.length} className="px-3 py-2 bg-black text-white rounded-lg text-xs font-bold hover:bg-gray-800 disabled:opacity-40" title={info.accounts.length ? '' : `The ${who} needs a login for email`}>
+                  {busy === 'email' ? 'Sending…' : 'Ask by Email'}
+                </button>
+                {info.replyLink && <button type="button" onClick={copyLink} className="px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold text-black hover:bg-white">Copy Answer Link</button>}
+              </div>
+              <p className="text-xs text-gray-400">The message has the dates and {bike ? 'the bike' : 'rooms'}, never the guest&apos;s phone, email or your price.</p>
+              <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-gray-200">
+                <label htmlFor={`${who}-answer`} className="sr-only">Answer of the {who}</label>
+                <select id={`${who}-answer`} value={answer} onChange={(e) => setAnswer(e.target.value)} className={`${M_INPUT} sm:w-32`}>
+                  <option value="yes">Yes</option>
+                  <option value="no">No</option>
+                </select>
+                <label htmlFor={`${who}-note`} className="sr-only">Note</label>
+                <input id={`${who}-note`} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" maxLength={500} className={M_INPUT} />
+                <button type="button" onClick={() => run('reply', () => adminAPI.saveOwnerReply(b._id, answer, note, part))} disabled={Boolean(busy)} className="px-3 py-2 bg-black text-white rounded-lg text-xs font-bold hover:bg-gray-800 disabled:opacity-50 shrink-0">
+                  Save Answer
+                </button>
+              </div>
+              <p className="text-xs text-gray-400">After a phone call, note what the {who} said.</p>
+            </div>
+          )}
+          {bike && (request || b.status === 'confirmed') && <MoveVehicle booking={b} onMoved={() => { reload(); onChanged(); }} />}
+        </div>
+
+        <div className="space-y-3 text-sm">
+          {info.margin !== null && !(bike && b.stayId) && (
+            <p className={`rounded-lg p-3 text-xs ${info.advanceCoversMargin ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-900'}`}>
+              {info.advanceCoversMargin
+                ? `The advance (${formatMoney(info.advance)}) covers your margin (${formatMoney(info.margin)}): your commission is safe even if the guest pays the rest ${bike ? 'when they get the keys' : 'at the stay'}.`
+                : `The advance (${formatMoney(info.advance)}) is less than your margin (${formatMoney(info.margin)}). Ask for at least ${formatMoney(info.margin)} upfront, or raise the advance in Settings.`}
+            </p>
+          )}
+          <p className="text-gray-600">
+            We pay the {who}: <span className="font-bold text-black">{info.stayCost === null ? 'not set' : formatMoney(info.stayCost)}</span>
+            {info.payoutDetails && <span className="block text-xs text-gray-500">{info.payoutDetails}</span>}
+          </p>
+          {info.payout ? (
+            <div className="bg-green-50 rounded-lg p-3 text-green-800">
+              <p className="font-bold">Paid {formatMoney(info.payout.amount)} on {formatDate(info.payout.paidOn)}</p>
+              <p className="text-xs">{methodLabel(info.payout.method)}{info.payout.reference ? ` · ${info.payout.reference}` : ''}</p>
+              <button type="button" onClick={() => run('payout', () => adminAPI.saveOwnerPayout(b._id, { amount: '' }, part))} disabled={Boolean(busy)} className="mt-2 text-xs text-red-600 underline">Remove this payment</button>
+            </div>
+          ) : canPay ? (
+            <form onSubmit={savePayout} className="bg-gray-50 rounded-lg p-4 space-y-3">
+              <p className="font-medium text-black">Record what you paid the {who}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block"><span className="block text-xs text-gray-500 mb-1">Amount (₹)</span><input type="number" min="1" step="1" required value={form.amount} onChange={(e) => setForm({ amount: e.target.value })} className={M_INPUT} /></label>
+                <label className="block"><span className="block text-xs text-gray-500 mb-1">Paid on</span><input type="date" required value={form.paidOn} onChange={(e) => setForm({ paidOn: e.target.value })} className={M_INPUT} /></label>
+                <label className="block"><span className="block text-xs text-gray-500 mb-1">How</span>
+                  <select value={form.method} onChange={(e) => setForm({ method: e.target.value })} className={M_INPUT}>
+                    {PAYMENT_METHODS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="block"><span className="block text-xs text-gray-500 mb-1">Reference</span><input value={form.reference} onChange={(e) => setForm({ reference: e.target.value })} maxLength={100} className={M_INPUT} /></label>
+              </div>
+              {info.accounts.length > 0 && (
+                <label className="flex items-center gap-2 text-xs text-gray-600">
+                  <input type="checkbox" checked={form.notifyOwner} onChange={(e) => setForm({ notifyOwner: e.target.checked })} /> Email the {who} a note of this payment
+                </label>
+              )}
+              <button type="submit" disabled={Boolean(busy)} className="px-4 py-2 bg-black text-white rounded-lg text-xs font-bold hover:bg-gray-800 disabled:opacity-50">
+                {busy === 'payout' ? 'Saving…' : `Save ${bike ? 'Agency' : 'Owner'} Payment`}
+              </button>
+            </form>
+          ) : <p className="text-xs text-gray-400">Pay the {who} once the booking is confirmed.</p>}
+        </div>
+      </div>
+    </section>
+  );
+};
+
 const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoice }) => {
   const [notes, setNotes] = useState(b.adminNotes || '');
   const [saving, setSaving] = useState(false);
@@ -377,7 +624,8 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
                     <Row label="Dates">{bookingDates(b)}</Row>
                     <Row label="Duration">{stayLength(b)}</Row>
                     <Row label="Guests" last={!b.stayId && !b.tourPackageId}>{plural(b.numberOfPeople, 'Person', 'People')}</Row>
-                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{b.numberOfRooms || 1}</Row>}
+                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{b.numberOfRooms || 1}{b.roomTypeName ? ` × ${b.roomTypeName}` : ''}</Row>}
+                    {b.mealPlan && <Row label="Meals">{mealLabel(b.mealPlan)}{b.pricing?.mealsTotal ? ` (${formatMoney(b.pricing.mealsTotal)})` : ''}</Row>}
                     {(b.stayId || b.tourPackageId) && <Row label={b.tourPackageId ? 'Package Cost' : 'Stay Cost'} last>{formatMoney(b.pricing?.stayTotal)}</Row>}
                   </div>
                 </div>
@@ -426,8 +674,8 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
                       <ul className="space-y-2 text-sm">
                         {schedule.map((s, i) => (
                           <li key={i} className="flex justify-between gap-4 border-b border-gray-200 pb-1">
-                            <span className="text-gray-600">{s.sightseeing.name}</span>
-                            <span className="font-medium text-right">{s.date ? formatDate(s.date, { weekday: 'short' }) : `${formatMoney(s.sightseeing.pricePerPerson)} / person`}</span>
+                            <span className="text-gray-600">{s.sightseeing.name}{s.private ? ' (private)' : ''}</span>
+                            <span className="font-medium text-right">{s.date ? `${formatDate(s.date, { weekday: 'short' })}${s.time ? `, ${timeLabel(s.time)}` : ''}` : `${formatMoney(s.sightseeing.pricePerPerson)} / person`}</span>
                           </li>
                         ))}
                         <li><Row label="Activities Cost" last>{formatMoney(b.pricing?.sightseeingTotal)}</Row></li>
@@ -467,6 +715,9 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
 
             <PaymentsSection booking={b} onChanged={onChanged} onRecord={() => onRecordPayment(b)} onInvoice={() => onInvoice(b)} />
 
+            {b.stayId && <OwnerSection booking={b} part="stay" onChanged={onChanged} />}
+            {b.transportationId && <OwnerSection key={b.transportationId._id} booking={b} part="vehicle" onChanged={onChanged} />}
+
             <MoneyAndSource booking={b} onChanged={onChanged} />
 
             <section>
@@ -498,7 +749,7 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
 
 const EMPTY_NEW = {
   name: '', phone: '', email: '', kind: 'package', tourPackageId: '', stayId: '', transportationId: '', vehicleCount: 1, activities: [],
-  checkInDate: todayInput(), checkOutDate: addDaysInput(todayInput(), 2), numberOfPeople: 2, numberOfRooms: '',
+  checkInDate: todayInput(), checkOutDate: addDaysInput(todayInput(), 2), numberOfPeople: 2, numberOfRooms: '', roomTypeId: '', mealPlan: '',
   status: 'confirmed', paid: 'none', paidAmount: '', paidMethod: 'upi', notifyCustomer: true, specialRequests: '', adminNotes: '', channel: '', costTotal: ''
 };
 
@@ -591,6 +842,7 @@ const NewBookingModal = ({ onClose, onCreated }) => {
   const [form, setForm] = useState(EMPTY_NEW);
   const [saving, setSaving] = useState(false);
   const set = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const chosenStay = catalog?.stays.find((s) => s._id === form.stayId);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -617,6 +869,8 @@ const NewBookingModal = ({ onClose, onCreated }) => {
           stayId: form.stayId || undefined,
           checkOutDate: form.checkOutDate,
           numberOfRooms: form.stayId && form.numberOfRooms ? Number(form.numberOfRooms) : undefined,
+          roomTypeId: form.stayId && form.roomTypeId ? form.roomTypeId : undefined,
+          mealPlan: form.stayId && form.mealPlan ? form.mealPlan : undefined,
           transportationId: form.transportationId || undefined,
           vehicleCount: form.transportationId ? Number(form.vehicleCount) || 1 : undefined,
           sightseeingIds: form.activities
@@ -667,7 +921,7 @@ const NewBookingModal = ({ onClose, onCreated }) => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Labelled label="Stay" className="md:col-span-2">
-                  <select className={M_INPUT} value={form.stayId} onChange={(e) => set({ stayId: e.target.value })}>
+                  <select className={M_INPUT} value={form.stayId} onChange={(e) => set({ stayId: e.target.value, roomTypeId: '', mealPlan: '' })}>
                     <option value="">No stay (just a vehicle or experience)</option>
                     {catalog?.stays.filter((s) => s.isActive).map((s) => <option key={s._id} value={s._id}>{s.name} ({formatMoney(s.pricePerNight)}/night)</option>)}
                   </select>
@@ -676,6 +930,22 @@ const NewBookingModal = ({ onClose, onCreated }) => {
                 <Labelled label={form.stayId ? 'Check-out *' : 'Until *'}><input type="date" className={M_INPUT} value={form.checkOutDate} min={addDaysInput(form.checkInDate, 1)} onChange={(e) => set({ checkOutDate: e.target.value })} required /></Labelled>
                 <Labelled label="Travellers *"><input type="number" min="1" max="50" className={M_INPUT} value={form.numberOfPeople} onChange={(e) => set({ numberOfPeople: e.target.value })} required /></Labelled>
                 <Labelled label="Rooms"><input type="number" min="1" max="20" className={M_INPUT} placeholder={form.stayId ? 'Auto' : 'No stay'} disabled={!form.stayId} value={form.stayId ? form.numberOfRooms : ''} onChange={(e) => set({ numberOfRooms: e.target.value })} /></Labelled>
+                {chosenStay?.roomTypes?.length > 0 && (
+                  <Labelled label="Room type">
+                    <select className={M_INPUT} value={form.roomTypeId} onChange={(e) => set({ roomTypeId: e.target.value })}>
+                      <option value="">{chosenStay.roomTypes[0].name} (first)</option>
+                      {chosenStay.roomTypes.slice(1).map((r) => <option key={r._id} value={r._id}>{r.name} ({formatMoney(r.pricePerNight)}/night)</option>)}
+                    </select>
+                  </Labelled>
+                )}
+                {chosenStay?.mealPlans?.length > 0 && (
+                  <Labelled label="Meals">
+                    <select className={M_INPUT} value={form.mealPlan} onChange={(e) => set({ mealPlan: e.target.value })}>
+                      <option value="">Room only</option>
+                      {chosenStay.mealPlans.map((m) => <option key={m.plan} value={m.plan}>{mealLabel(m.plan)} ({formatMoney(m.pricePerPerson)}/guest/night)</option>)}
+                    </select>
+                  </Labelled>
+                )}
                 <Labelled label="Transport" className={form.transportationId ? '' : 'md:col-span-2'}>
                   <select className={M_INPUT} value={form.transportationId} onChange={(e) => set({ transportationId: e.target.value, vehicleCount: 1 })}>
                     <option value="">None</option>
@@ -908,7 +1178,7 @@ const AdminBookings = ({ onChange }) => {
           aria-label="Search bookings"
           className="w-full md:max-w-md bg-white border border-gray-200 text-black py-2 px-4 rounded-lg focus:outline-none focus:border-black transition-colors"
         />
-        <p className="text-xs text-gray-500 md:text-right md:max-w-sm">Confirm requests after checking with the property. Customers pay you directly: record each payment here and they get a receipt with the invoice.</p>
+        <p className="text-xs text-gray-500 md:text-right md:max-w-sm">Confirm requests after checking with the property or bike agency. Customers pay you directly: record each payment here and they get a receipt with the invoice.</p>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">

@@ -8,8 +8,10 @@ const { planPackage } = require('../utils/packagePlan');
 const { sendBookingRequestEmails } = require('../utils/bookingEmails');
 const { attributionFrom } = require('../utils/attribution');
 const {
-  requestExpiry, guestContact, accountContact, tourPackageCost, forCustomer, cleanSpecialRequests, guestRequestLimits
+  requestExpiry, guestContact, accountContact, tourPackageCosts, forCustomer, cleanSpecialRequests, guestRequestLimits
 } = require('../utils/bookingRequest');
+const { publicStay, publicActivity, publicVehicle } = require('../utils/catalog');
+const { autoAskOwner } = require('../utils/ownerEmails');
 
 const router = express.Router();
 
@@ -19,6 +21,18 @@ const populatePackage = (query) => query
   .populate('stayId')
   .populate('transportationId')
   .populate('sightseeingIds');
+
+// A package as guests see it: its stay, vehicle and experiences through the public lists of fields.
+const publicPackage = (doc) => {
+  const pkg = doc && typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  if (pkg.stayId && typeof pkg.stayId === 'object') pkg.stayId = publicStay(pkg.stayId);
+  if (pkg.transportationId && typeof pkg.transportationId === 'object') pkg.transportationId = publicVehicle(pkg.transportationId);
+  if (Array.isArray(pkg.sightseeingIds)) {
+    pkg.sightseeingIds = pkg.sightseeingIds.map((a) => (a && typeof a === 'object' ? publicActivity(a) : a));
+  }
+  delete pkg.costPerPerson;
+  return pkg;
+};
 
 const optionalGuests = (value) => {
   const guests = Number(value);
@@ -44,7 +58,7 @@ router.get('/', async (req, res) => {
   const group = GROUPS.includes(req.query.for) ? req.query.for : null;
 
   const results = await Promise.all(packages.map(async (pkg) => {
-    const result = { ...pkg, matchesGroup: group ? (pkg.suitableFor || []).includes(group) : true };
+    const result = { ...publicPackage(pkg), matchesGroup: group ? (pkg.suitableFor || []).includes(group) : true };
     if (guests) result.totalPrice = pkg.price * guests;
     if (guests && start) {
       const plan = await planPackage(pkg, start, guests);
@@ -62,7 +76,7 @@ router.get('/:id', async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Package not found' });
   const tourPackage = await populatePackage(TourPackage.findOne({ _id: req.params.id, isActive: true }));
   if (!tourPackage) return res.status(404).json({ message: 'Package not found' });
-  res.json(tourPackage);
+  res.json(publicPackage(tourPackage));
 });
 
 
@@ -103,7 +117,7 @@ router.post('/:id/book', optionalAuth, ...guestRequestLimits, async (req, res) =
 
   const customer = guest || await accountContact(req.user, req.body.phone);
   const total = tourPackage.price * guests;
-  const costTotal = await tourPackageCost(tourPackage._id, plan, guests);
+  const { costTotal, stayCost, vehicleCost } = await tourPackageCosts(tourPackage._id, plan, guests);
   const booking = await Package.create({
     userId: req.user?._id,
     customer,
@@ -115,6 +129,8 @@ router.post('/:id/book', optionalAuth, ...guestRequestLimits, async (req, res) =
     sightseeingIds: tourPackage.sightseeingIds.map((s) => s._id),
     sightseeingSchedule: plan.schedule,
     numberOfPeople: guests,
+    roomTypeId: plan.roomTypeId,
+    roomTypeName: plan.roomTypeName,
     numberOfRooms: plan.rooms,
     numberOfDays: tourPackage.duration.days,
     checkInDate: plan.checkInDate,
@@ -127,6 +143,8 @@ router.post('/:id/book', optionalAuth, ...guestRequestLimits, async (req, res) =
       grandTotal: total
     },
     costTotal: costTotal ?? undefined,
+    stayCost: stayCost ?? undefined,
+    vehicleCost: vehicleCost ?? undefined,
     specialRequests: cleanSpecialRequests(req.body.specialRequests),
     status: 'booked',
     requestExpiresAt: await requestExpiry({ guest: !req.user }),
@@ -134,6 +152,7 @@ router.post('/:id/book', optionalAuth, ...guestRequestLimits, async (req, res) =
   });
 
   await sendBookingRequestEmails(booking._id);
+  await autoAskOwner(booking._id);
   const saved = forCustomer(booking);
   res.status(201).json({ ...saved, tourPackageId: { _id: tourPackage._id, title: tourPackage.title, duration: tourPackage.duration, image: tourPackage.image } });
 });

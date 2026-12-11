@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import PageLoader from '../ui/PageLoader';
+import CalendarModal from './CalendarModal';
+import StayCalendarEditor from '../common/StayCalendarEditor';
+import VehicleCalendarEditor from '../common/VehicleCalendarEditor';
 import { catalogAPI } from '../../utils/api';
 import { confirmDialog } from '../../utils/confirm';
 import { toast } from '../../utils/toast';
-import { daysInRange, formatDate, formatMoney, todayInput } from '../../utils/format';
+import { daysInRange, daysSince, formatDate, formatMoney, timeAgo, todayInput } from '../../utils/format';
 import { handleImageError, optimizedImage } from '../../utils/images';
 import useAsync from '../../utils/useAsync';
 
@@ -33,8 +36,6 @@ const Cell = ({ column, item, resource }) => {
     }
     case 'category':
       return <span className={`inline-flex px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${CATEGORY[value] || 'bg-gray-100 text-gray-700'}`}>{value}</span>;
-    case 'tag':
-      return <span className="inline-flex px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-gray-100 text-gray-700">{column.format ? column.format(value) : value}</span>;
     case 'place':
       return <span className={`px-2 py-1 rounded text-xs font-medium border ${PLACE[value] || 'bg-gray-50 text-gray-700 border-gray-100'}`}>{value}</span>;
     case 'money': {
@@ -58,16 +59,26 @@ const Cell = ({ column, item, resource }) => {
           {value ? resource.active?.on || 'Active' : resource.active?.off || 'Inactive'}
         </span>
       );
+    case 'checked': {
+      // When the calendar was last checked: guests see this too, so old dates cost bookings.
+      const stale = daysSince(value) > 14;
+      return (
+        <span className={`text-xs font-medium ${stale ? 'text-red-600' : 'text-green-700'}`}>
+          {value ? `Checked ${timeAgo(value)}` : 'Not checked yet'}
+          {item.availabilityUpdatedBy === 'owner' && <span className="block text-gray-400 font-normal">by the {resource.calendar === 'vehicle' ? 'agency' : 'owner'}</span>}
+        </span>
+      );
+    }
     case 'truncate':
       return <span className="block max-w-xs truncate text-sm text-gray-600">{(column.format ? column.format(value) : value) || '—'}</span>;
     case 'text':
       return <span className="block max-w-[14rem] truncate text-sm text-gray-600" title={value || undefined}>{value || '—'}</span>;
     default:
-      return <span className="text-sm text-gray-700">{value ?? '—'}</span>;
+      return <span className="text-sm text-gray-700">{(column.format ? column.format(value, item) : value) ?? '—'}</span>;
   }
 };
 
-// Block the dates a stay, vehicle or activity is unavailable (closed, full elsewhere, maintenance).
+// Block the dates an activity is unavailable (closed, full elsewhere, maintenance).
 // Every change is saved straight away.
 const AvailabilityModal = ({ resource, item, onClose, onSaved }) => {
   const name = item[resource.titleField];
@@ -165,7 +176,13 @@ const RowActions = ({ resource, item, onBlock, onToggle, onDelete, className = '
   return (
     <div className={`flex gap-1 ${className}`}>
       {resource.availability && (
-        <button type="button" onClick={() => onBlock(item)} className="p-2 text-gold hover:bg-yellow-50 rounded transition-colors" title="Manage Availability" aria-label={`Block dates for ${name}`}>
+        <button
+          type="button"
+          onClick={() => onBlock(item)}
+          className="p-2 text-gold hover:bg-yellow-50 rounded transition-colors"
+          title={resource.calendar ? 'Calendar' : 'Manage Availability'}
+          aria-label={resource.calendar ? `Calendar for ${name}` : `Block dates for ${name}`}
+        >
           <span aria-hidden="true">📅</span>
         </button>
       )}
@@ -349,8 +366,16 @@ const ResourceList = ({ resource }) => {
         </>
       )}
 
-      {availabilityItem && (
+      {availabilityItem && !resource.calendar && (
         <AvailabilityModal resource={resource} item={availabilityItem} onClose={() => setAvailabilityItem(null)} onSaved={reload} />
+      )}
+      {/* Stays and vehicles have a calendar, the same one their owner or agency sees in the owner portal. */}
+      {availabilityItem && resource.calendar && (
+        <CalendarModal name={availabilityItem.name} onClose={() => setAvailabilityItem(null)}>
+          {resource.calendar === 'stay'
+            ? <StayCalendarEditor stayId={availabilityItem._id} audience="admin" onChanged={reload} />
+            : <VehicleCalendarEditor vehicleId={availabilityItem._id} audience="admin" onChanged={reload} />}
+        </CalendarModal>
       )}
     </div>
   );

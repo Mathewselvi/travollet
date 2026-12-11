@@ -12,7 +12,9 @@ Object.assign(process.env, {
   RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '',
   SMTP_HOST: '127.0.0.1', SMTP_PORT: '1', SMTP_USER: 'noreply@test.invalid', SMTP_PASS: 'x',
   ADMIN_EMAIL: 'admin-inbox@test.invalid', CLIENT_URL: 'https://example-site.test',
-  CLOUDINARY_CLOUD_NAME: 'democloud', CLOUDINARY_API_KEY: '123', CLOUDINARY_API_SECRET: 'abc'
+  CLOUDINARY_CLOUD_NAME: 'democloud', CLOUDINARY_API_KEY: '123', CLOUDINARY_API_SECRET: 'abc',
+  // Set here so a CRON_SECRET in server/.env (dotenv never overrides) can't change the tests.
+  CRON_SECRET: ''
 });
 
 const sent = [];
@@ -944,12 +946,610 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
 
     sent.length = 0;
     const again = await call('GET', '/cron/daily', undefined, 'cron-secret-for-tests');
-    assert.deepEqual(again.data, { ok: true, reminders: 0, expiryNotices: 0, summary: 'already sent' });
+    assert.deepEqual(again.data, { ok: true, reminders: 0, expiryNotices: 0, calendarReminders: 0, summary: 'already sent' });
     assert.equal(sent.length, 0, 'nothing is sent twice');
     const status = (await call('GET', '/admin/setup-status', undefined, adminToken)).data.dailyEmails;
     assert.equal(status.secretSet, true);
     assert.ok(status.lastRunAt);
     delete process.env.CRON_SECRET;
+  });
+
+  console.log('\nRoom types, seasons, owners and reviews');
+  await M('RateLimit').deleteMany({});
+  const weekend = (iso) => [5, 6].includes(new Date(iso).getUTCDay());
+  const sum = (list) => list.reduce((a, b) => a + b, 0);
+  let villaId; let valleyId; let cottageId; let villaRequestId; let villaStayCost;
+  await test('admin adds a stay with room types, meals, seasons and private details; the "from" price follows the rooms', async () => {
+    const r = await call('POST', '/admin/stays', {
+      name: 'Misty Ridge Bungalow', displayName: 'Hilltop bungalow near Pothamedu', category: 'luxury', propertyType: 'bungalow',
+      pricePerNight: 1, maxOccupancy: 1, location: 'Pothamedu, Munnar', description: 'Above the clouds',
+      roomTypes: [
+        { name: 'Valley Room', pricePerNight: 4000, costPerNight: 3000, maxOccupancy: 2, totalRooms: 2, features: ['Balcony'] },
+        { name: 'Family Suite', pricePerNight: 7000, costPerNight: 5200, maxOccupancy: 4, totalRooms: 1 }
+      ],
+      mealPlans: [{ plan: 'half_board', pricePerPerson: 700, costPerPerson: 450 }],
+      weekendPercent: 25,
+      seasons: [{ label: 'Christmas', from: day(220), to: day(222), percent: 50 }],
+      address: '12/400 Pothamedu View Road', mapLink: 'https://www.google.com/maps/place/x/@10.07654,77.06321,17z',
+      arrivalNote: 'Ask for Joseph at the gate', frontDeskPhone: '9447011111', ownerName: 'Joseph', ownerPhone: '9447022222',
+      ownerWhatsapp: '9447033333', payoutDetails: 'joseph@okaxis', heater: 'in_room', roadAccess: 'short_walk',
+      teamNote: 'Best sunrise view we know', headsUp: ['Last 200 m is a footpath']
+    }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const villa = r.data.item;
+    villaId = villa._id; valleyId = villa.roomTypes[0]._id; cottageId = villa.roomTypes[1]._id;
+    assert.equal(villa.pricePerNight, 4000); assert.equal(villa.totalRooms, 3); assert.equal(villa.maxOccupancy, 4);
+    assert.equal(villa.costPerNight, 3000, 'the cheapest room\'s cost');
+    assert.deepEqual(villa.coordinates, { lat: 10.07654, lng: 77.06321 }, 'taken from the map link');
+    assert.equal(villa.ownerWhatsapp, '+919447033333');
+    assert.equal(villa.roomTypes[0].costPerNight, 3000, 'admins see room costs');
+    const bad = await call('POST', '/admin/stays', { name: 'X', category: 'basic', pricePerNight: 100, maxOccupancy: 2, location: 'x', coordinates: 'somewhere nice' }, adminToken);
+    assert.equal(bad.status, 400); assert.match(bad.data.message, /latitude, longitude/);
+  });
+  await test('guests never see the real name, address, pin, owner or buying prices before booking', async () => {
+    const details = (await call('GET', `/user/stays/details/${villaId}`)).data;
+    assert.equal(details.name, 'Hilltop bungalow near Pothamedu');
+    for (const field of ['address', 'mapLink', 'coordinates', 'arrivalNote', 'frontDeskPhone', 'ownerName', 'ownerPhone', 'ownerWhatsapp', 'payoutDetails', 'costPerNight', 'displayName']) {
+      assert.equal(field in details, false, field);
+    }
+    assert.equal(details.roomTypes[0].costPerNight, undefined);
+    assert.equal(details.mealPlans[0].costPerPerson, undefined);
+    assert.deepEqual(details.area, { lat: 10.08, lng: 77.06 }, 'only the area, about a kilometre');
+    assert.equal(details.teamNote, 'Best sunrise view we know');
+    const list = (await call('GET', '/user/stays/luxury')).data;
+    assert.equal(list.find((s) => s._id === villaId).name, 'Hilltop bungalow near Pothamedu');
+    assert.doesNotMatch(JSON.stringify(list), /Misty Ridge|Pothamedu View Road|Joseph|9447/);
+  });
+  await test('room options and the price calendar show each night\'s price, with seasons and weekends', async () => {
+    const r = await call('GET', `/user/stays/details/${villaId}/rooms?checkIn=${day(219)}&checkOut=${day(222)}&guests=3`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const valley = r.data.options.find((o) => o.name === 'Valley Room');
+    assert.equal(valley.roomsNeeded, 2); assert.equal(valley.freeRooms, 2); assert.equal(valley.available, true);
+    const first = weekend(day(219)) ? 5000 : 4000;
+    assert.deepEqual(valley.nights.map((n) => n.price), [first, 6000, 6000], 'Christmas is 50% more; it replaces the weekend change');
+    assert.equal(valley.nights[1].label, 'Christmas');
+    assert.equal(valley.total, (first + 12000) * 2);
+    assert.equal(r.data.options.find((o) => o.name === 'Family Suite').roomsNeeded, 1);
+    const cal = await call('GET', `/user/stays/details/${villaId}/calendar?month=${day(220).slice(0, 7)}&guests=2`);
+    assert.equal(cal.status, 200, JSON.stringify(cal.data));
+    const night = cal.data.days.find((d) => d.date === day(220));
+    assert.equal(night.price, 6000); assert.equal(night.label, 'Christmas'); assert.equal(night.available, true);
+    assert.equal((await call('GET', `/user/stays/details/${villaId}/calendar?month=1999-01`)).status, 400);
+  });
+  await test('price preview: room type, meals and the advance (a share of the total, rounded up to ₹100)', async () => {
+    const r = await call('POST', '/user/calculate-price', { stayId: villaId, roomTypeId: cottageId, mealPlan: 'half_board', numberOfPeople: 3, checkInDate: day(230), checkOutDate: day(232) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const rooms = sum([day(230), day(231)].map((d) => (weekend(d) ? 8750 : 7000)));
+    assert.equal(r.data.pricing.stayTotal, rooms);
+    assert.equal(r.data.pricing.mealsTotal, 700 * 3 * 2);
+    assert.equal(r.data.pricing.grandTotal, rooms + 4200);
+    assert.equal(r.data.advance, Math.ceil(((rooms + 4200) * 0.3) / 100) * 100);
+    assert.equal(r.data.roomTypeName, 'Family Suite');
+    assert.doesNotMatch(JSON.stringify(r.data), /5200|costTotal|stayCost/, 'no buying price');
+    const wrongMeal = await call('POST', '/user/calculate-price', { stayId: villaId, mealPlan: 'full_board', numberOfPeople: 2, checkInDate: day(230), checkOutDate: day(231) });
+    assert.equal(wrongMeal.status, 400); assert.match(wrongMeal.data.message, /All meals is not offered/);
+    const tooMany = await call('POST', '/user/calculate-price', { stayId: villaId, roomTypeId: cottageId, numberOfPeople: 5, checkInDate: day(230), checkOutDate: day(231) });
+    assert.equal(tooMany.status, 400); assert.match(tooMany.data.message, /Family Suite at Hilltop bungalow near Pothamedu has only 1 room/);
+  });
+  await test('request a room type with meals: saved with its name and the owner\'s share; guest emails use the listed name', async () => {
+    sent.length = 0;
+    const r = await call('POST', '/packages/request', {
+      stayId: villaId, roomTypeId: valleyId, mealPlan: 'half_board', numberOfPeople: 4, checkInDate: day(240), checkOutDate: day(242),
+      phone: '9847012345', specialRequests: 'Honeymoon! Call me on 98470 12345 or write to asha@test.invalid'
+    }, ashaToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const p = r.data.package; villaRequestId = p._id;
+    assert.equal(p.roomTypeName, 'Valley Room'); assert.equal(p.numberOfRooms, 2); assert.equal(p.mealPlan, 'half_board');
+    assert.equal(p.stayId.name, 'Hilltop bungalow near Pothamedu');
+    assert.equal(p.stayId.address, undefined, 'no address before confirmation');
+    for (const field of ['stayCost', 'costTotal', 'ownerAskedAt', 'ownerReply', 'ownerPayout']) assert.equal(field in p, false, field);
+    const saved = await Package.findById(p._id).select('+stayCost +costTotal').lean();
+    villaStayCost = sum([day(240), day(241)].map((d) => (weekend(d) ? 3750 : 3000))) * 2 + 450 * 4 * 2;
+    assert.equal(saved.stayCost, villaStayCost);
+    assert.equal(saved.costTotal, villaStayCost);
+    const guestMail = sent.find((e) => e.to !== 'admin-inbox@test.invalid');
+    assert.match(guestMail.html, /Hilltop bungalow near Pothamedu/);
+    assert.match(guestMail.html, /2 × Valley Room · Breakfast &amp; dinner/);
+    assert.doesNotMatch(guestMail.html, /Misty Ridge|Pothamedu View Road|Joseph/);
+    const adminMail = sent.find((e) => e.to === 'admin-inbox@test.invalid');
+    assert.match(adminMail.html, /Misty Ridge Bungalow/); assert.match(adminMail.html, /listed as/);
+    assert.match(adminMail.html, /wa\.me\/919447033333\?text=/); assert.match(adminMail.html, /Ask on WhatsApp/);
+  });
+  await test('rooms are counted per room type; the list quotes the cheapest room that is free', async () => {
+    const r = await call('GET', `/user/stays/details/${villaId}/rooms?checkIn=${day(240)}&checkOut=${day(241)}&guests=2`);
+    const valley = r.data.options.find((o) => o.name === 'Valley Room');
+    assert.equal(valley.freeRooms, 0); assert.equal(valley.available, false);
+    assert.equal(r.data.options.find((o) => o.name === 'Family Suite').available, true);
+    const listed = (await call('GET', `/user/stays/luxury?checkIn=${day(240)}&checkOut=${day(241)}&guests=2`)).data.find((s) => s._id === villaId);
+    assert.equal(listed.available, true); assert.equal(listed.quote.roomTypeName, 'Family Suite');
+    const again = await call('POST', '/packages/request', { stayId: villaId, roomTypeId: valleyId, numberOfPeople: 2, checkInDate: day(240), checkOutDate: day(241), phone: '9847012345' }, ashaToken);
+    assert.equal(again.status, 400); assert.match(again.data.message, /No rooms available in Valley Room at Hilltop bungalow near Pothamedu/);
+  });
+
+  let ownerToken; let ownerId;
+  await test('admin adds an owner: invitation to choose a password, then a portal for their stays only', async () => {
+    sent.length = 0;
+    const r = await call('POST', '/admin/owners', { name: 'Joseph Mathew', email: 'Joseph@Test.invalid', phone: '9447022222', stays: [villaId] }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ownerId = r.data.owner._id;
+    assert.equal(r.data.owner.active, false);
+    const invite = sent.find((e) => e.to === 'joseph@test.invalid');
+    assert.match(invite.subject, /owner portal/); assert.match(invite.html, /\?welcome=owner/);
+    const reset = await call('POST', '/auth/reset-password', { token: linkFrom(invite, 'reset-password'), password: 'owner-portal-pass' });
+    assert.equal(reset.status, 200, JSON.stringify(reset.data)); assert.equal(reset.data.user.role, 'owner');
+    ownerToken = reset.data.token;
+    const me = await call('GET', '/owner/me', undefined, ownerToken);
+    assert.equal(me.status, 200, JSON.stringify(me.data));
+    assert.equal(me.data.stays.length, 1); assert.equal(me.data.stays[0].name, 'Misty Ridge Bungalow');
+    assert.deepEqual(me.data.stays[0].rooms.map((u) => u.name), ['Valley Room', 'Family Suite']);
+    assert.equal(me.data.stays[0].waitingRequests, 1);
+    assert.equal((await call('GET', `/owner/stays/${stay._id}/calendar?month=${day(240).slice(0, 7)}`, undefined, ownerToken)).status, 404, 'not their stay');
+    assert.equal((await call('GET', '/admin/packages', undefined, ownerToken)).status, 403);
+    assert.equal((await call('GET', '/owner/me', undefined, ashaToken)).status, 403);
+    assert.equal((await call('GET', '/owner/me')).status, 401);
+    assert.equal((await call('POST', '/admin/owners', { name: 'X', email: 'owner@test.invalid', stays: [villaId] }, adminToken)).status, 400, 'an admin can\'t become an owner');
+    assert.equal((await call('GET', '/admin/owners', undefined, adminToken)).data[0].active, true);
+  });
+  await test('owners see requests without the guest\'s contact details or price, and answer them', async () => {
+    sent.length = 0;
+    const list = await call('GET', '/owner/requests', undefined, ownerToken);
+    assert.equal(list.status, 200, JSON.stringify(list.data));
+    const request = list.data.find((x) => x._id === villaRequestId);
+    assert.equal(request.roomsLabel, '2 × Valley Room · Breakfast & dinner');
+    assert.equal(request.guests, 4); assert.equal(request.guestName, undefined);
+    assert.equal(request.payout, villaStayCost);
+    assert.equal(request.note, 'Honeymoon! Call me on [contact hidden] or write to [contact hidden]');
+    assert.doesNotMatch(JSON.stringify(list.data), /98470|asha@|Asha|grandTotal|pricing|customer/);
+    const answer = await call('POST', `/owner/requests/${villaRequestId}/reply`, { answer: 'no', note: 'Checking with family' }, ownerToken);
+    assert.equal(answer.status, 200, JSON.stringify(answer.data));
+    assert.match(sent.find((e) => e.to === 'admin-inbox@test.invalid').subject, /NO, cannot host/);
+    assert.equal((await call('POST', `/owner/requests/${villaRequestId}/reply`, { answer: 'maybe' }, ownerToken)).status, 400);
+  });
+  await test('ask the owner on WhatsApp: the link answers without signing in; just opening it changes nothing', async () => {
+    sent.length = 0;
+    const info = await call('GET', `/admin/packages/${villaRequestId}/owner`, undefined, adminToken);
+    assert.equal(info.status, 200, JSON.stringify(info.data));
+    assert.equal(info.data.ownerName, 'Joseph'); assert.equal(info.data.reply.answer, 'no');
+    assert.equal(info.data.accounts[0].email, 'joseph@test.invalid');
+    assert.match(info.data.whatsappLink, /^https:\/\/wa\.me\/919447033333\?text=/);
+    const text = decodeURIComponent(info.data.whatsappLink.split('?text=')[1]);
+    assert.match(text, /Misty Ridge Bungalow/); assert.match(text, /2 × Valley Room/); assert.doesNotMatch(text, /Asha|98470/);
+    assert.equal(typeof info.data.advanceCoversMargin, 'boolean');
+    const token = info.data.replyLink.split('/owner/reply/')[1];
+    const view = await call('GET', `/owner/reply/${token}`);
+    assert.equal(view.status, 200, JSON.stringify(view.data)); assert.equal(view.data.open, true);
+    assert.equal(view.data.request.stay.name, 'Misty Ridge Bungalow');
+    assert.equal((await Package.findById(villaRequestId).select('+ownerReply').lean()).ownerReply.answer, 'no', 'opening the link changed nothing');
+    const yes = await call('POST', `/owner/reply/${token}`, { answer: 'yes' });
+    assert.equal(yes.status, 200, JSON.stringify(yes.data));
+    assert.equal((await Package.findById(villaRequestId).select('+ownerReply').lean()).ownerReply.answer, 'yes');
+    assert.equal((await call('GET', `/owner/reply/${token}x`)).status, 404);
+    assert.equal((await call('GET', `/owner/reply/${adminToken}`)).status, 404, 'a login token is not a reply link');
+    const asked = await call('POST', `/admin/packages/${villaRequestId}/ask-owner`, { channel: 'email' }, adminToken);
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    const ask = sent.find((e) => e.to === 'joseph@test.invalid');
+    assert.match(ask.html, /owner\/reply\/[\w.-]+\?answer=yes/); assert.doesNotMatch(ask.html, /Asha|98470|asha@/);
+  });
+  await test('confirmed: the guest gets the real name, address and arrival note; the owner gets the guest\'s first name', async () => {
+    sent.length = 0;
+    const r = await call('PUT', `/admin/packages/${villaRequestId}/status`, { status: 'confirmed' }, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const guestMail = sent.find((e) => /Booking confirmed/.test(e.subject) && e.to !== 'joseph@test.invalid');
+    assert.match(guestMail.html, /Misty Ridge Bungalow/); assert.match(guestMail.html, /Pothamedu View Road/);
+    assert.match(guestMail.html, /Ask for Joseph at the gate/); assert.match(guestMail.html, /advance of <strong>₹/);
+    // Nothing is paid online: the email never asks the guest to pay on the website.
+    assert.match(guestMail.html, /No online payment is needed/); assert.doesNotMatch(guestMail.html, /upi:\/\/|booking page<\/a>/);
+    assert.doesNotMatch(guestMail.html, /9447011111|\+919447011111/, 'the front desk number comes the day before');
+    const ownerMail = sent.find((e) => e.to === 'joseph@test.invalid');
+    assert.match(ownerMail.subject, /Booking confirmed/); assert.match(ownerMail.html, /Asha K\./);
+    assert.doesNotMatch(ownerMail.html, /98470|asha@test/);
+    const own = (await call('GET', `/packages/${villaRequestId}`, undefined, ashaToken)).data;
+    assert.equal(own.stayId.name, 'Misty Ridge Bungalow'); assert.equal(own.stayId.address, '12/400 Pothamedu View Road');
+    assert.equal(own.stayId.listedAs, 'Hilltop bungalow near Pothamedu');
+    assert.ok(own.stayId.mapLink); assert.equal(own.stayId.frontDeskPhone, undefined); assert.equal(own.stayId.ownerPhone, undefined);
+    const bookings = await call('GET', '/owner/bookings', undefined, ownerToken);
+    assert.equal(bookings.data[0].guestName, 'Asha K.');
+  });
+  await test('owner calendar: fewer rooms stops new bookings; closing nights with confirmed guests warns the team', async () => {
+    sent.length = 0;
+    const month = day(250).slice(0, 7);
+    const cal = await call('GET', `/owner/stays/${villaId}/calendar?month=${month}`, undefined, ownerToken);
+    assert.equal(cal.status, 200, JSON.stringify(cal.data));
+    assert.equal(cal.data.days[0].units.length, 2);
+    const set = await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(250), to: day(251), roomType: cottageId, rooms: 0 }, ownerToken);
+    assert.equal(set.status, 200, JSON.stringify(set.data)); assert.deepEqual(set.data.clashes, []);
+    const blocked = await call('POST', '/packages/request', { stayId: villaId, roomTypeId: cottageId, numberOfPeople: 2, checkInDate: day(251), checkOutDate: day(252), phone: '9847012345' }, ashaToken);
+    assert.equal(blocked.status, 400); assert.match(blocked.data.message, /No rooms available in Family Suite/);
+    assert.equal((await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(250), to: day(251), roomType: cottageId, rooms: 3 }, ownerToken)).status, 400, 'no more rooms than the room type has');
+    await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(250), to: day(251), roomType: cottageId, rooms: null }, ownerToken);
+    const free = await call('GET', `/user/stays/details/${villaId}/rooms?checkIn=${day(251)}&checkOut=${day(252)}&guests=2`);
+    assert.equal(free.data.options.find((o) => o.name === 'Family Suite').available, true, 'back to normal');
+    const close = await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(240), to: day(240), close: true }, ownerToken);
+    assert.equal(close.status, 200);
+    assert.equal(close.data.clashes.length, 1); assert.equal(close.data.clashes[0].booked, 2);
+    assert.match(sent.find((e) => e.to === 'admin-inbox@test.invalid').subject, /owner closed nights that have bookings/);
+    await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(240), to: day(240), close: false }, ownerToken);
+    assert.equal((await call('PUT', `/owner/stays/${villaId}/availability`, { from: day(-5), to: day(-3), close: true }, ownerToken)).status, 400, 'the past stays as it was');
+    const fresh = (await call('GET', `/user/stays/details/${villaId}`)).data;
+    assert.ok(fresh.availabilityUpdatedAt, 'guests see when the calendar was last updated');
+    const admin = await call('GET', `/admin/stays/${villaId}/calendar?month=${day(240).slice(0, 7)}`, undefined, adminToken);
+    assert.equal(admin.status, 200, JSON.stringify(admin.data));
+    assert.equal(admin.data.stay.availabilityUpdatedBy, 'owner');
+    assert.ok(admin.data.bookings.some((b) => b._id === villaRequestId && b.status === 'confirmed' && b.rooms === '2 × Valley Room · Breakfast & dinner'), JSON.stringify(admin.data.bookings));
+  });
+  await test('owner payout: recorded by the team, emailed to the owner, shown in the portal', async () => {
+    sent.length = 0;
+    const r = await call('PUT', `/admin/packages/${villaRequestId}/owner-payout`, { amount: 15000, paidOn: day(0), method: 'upi', reference: 'UPI123' }, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(sent.some((e) => e.to === 'joseph@test.invalid' && /Payment sent: ₹15,000/.test(e.subject)));
+    const bookings = await call('GET', '/owner/bookings', undefined, ownerToken);
+    assert.equal(bookings.data[0].paid.amount, 15000); assert.equal(bookings.data[0].paid.reference, 'UPI123');
+    assert.equal((await call('PUT', `/admin/packages/${villaRequestId}/owner-payout`, { amount: -5 }, adminToken)).status, 400);
+    const dash = (await call('GET', '/admin/dashboard', undefined, adminToken)).data;
+    for (const field of ['ownerRepliesWaiting', 'ownerPayoutsDue', 'staleCalendars', 'newReviews']) assert.equal(typeof dash[field], 'number', field);
+  });
+  await test('tour packages with a room-type stay use its first room type and show only the listed name', async () => {
+    const pkg = await TourPackage.create({ title: 'Clouds Weekend', description: 'x', price: 9000, image: 'https://x.test/c.jpg', stayId: villaId, duration: { days: 2, nights: 1 } });
+    const pub = (await call('GET', `/tour-packages/${pkg._id}`)).data;
+    assert.equal(pub.stayId.name, 'Hilltop bungalow near Pothamedu');
+    assert.doesNotMatch(JSON.stringify(pub), /Misty Ridge|Pothamedu View Road|9447|costPerPerson/);
+    const availability = (await call('GET', `/tour-packages/${pkg._id}/availability?checkIn=${day(280)}&guests=4`)).data;
+    assert.equal(availability.available, true, JSON.stringify(availability)); assert.equal(availability.rooms, 2);
+    const listed = (await call('GET', `/tour-packages?checkIn=${day(280)}&guests=2`)).data.find((p) => p.title === 'Clouds Weekend');
+    assert.equal(listed.stayId.name, 'Hilltop bungalow near Pothamedu');
+  });
+
+  let trekId;
+  await test('experiences: start times with their own places, private trips priced per group, yearly closed seasons', async () => {
+    const r = await call('POST', '/admin/sightseeing', {
+      name: 'Meesapulimala Trek', pricePerPerson: 2500, costPerPerson: 1800, duration: 'Full day', description: 'x', location: 'Meesapulimala',
+      slots: [{ time: '09:00', capacity: 4 }, { time: '05:30', label: 'Sunrise', capacity: 6 }],
+      privatePrice: 9000, privateCost: 7000, privateGroupSize: 4,
+      closedSeasons: [{ from: day(300).slice(5), to: day(302).slice(5), reason: 'Forest closed' }],
+      meetingPoint: 'KFDC office, Suryanelli', coordinates: '10.0123, 77.1456', operatorName: 'KFDC', operatorPhone: '9447044444',
+      difficulty: 'challenging', rainPlan: 'Moved to the next day for free'
+    }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    trekId = r.data.item._id;
+    assert.deepEqual(r.data.item.slots.map((s) => s.time), ['05:30', '09:00'], 'start times are kept in order');
+    const pub = (await call('GET', `/user/sightseeing/details/${trekId}`)).data;
+    for (const field of ['meetingPoint', 'operatorName', 'operatorPhone', 'costPerPerson', 'privateCost', 'coordinates']) assert.equal(field in pub, false, field);
+    assert.equal(pub.privatePrice, 9000); assert.deepEqual(pub.area, { lat: 10.01, lng: 77.15 });
+    const price = await call('POST', '/user/calculate-price', { numberOfPeople: 5, checkInDate: day(260), checkOutDate: day(261), sightseeingSchedule: [{ sightseeing: trekId, date: day(260), time: '05:30', private: true }] });
+    assert.equal(price.status, 200, JSON.stringify(price.data));
+    assert.equal(price.data.pricing.sightseeingTotal, 18000, 'two private groups of up to 4');
+    assert.equal(price.data.breakdown.activities[0].groups, 2);
+    const badTime = await call('POST', '/user/calculate-price', { numberOfPeople: 2, checkInDate: day(260), checkOutDate: day(261), sightseeingSchedule: [{ sightseeing: trekId, date: day(260), time: '07:00' }] });
+    assert.equal(badTime.status, 400); assert.match(badTime.data.message, /start times/);
+    const first = await call('POST', '/packages/request', { numberOfPeople: 3, checkInDate: day(260), checkOutDate: day(261), sightseeingSchedule: [{ sightseeing: trekId, date: day(260), time: '09:00' }], phone: '9847012345' }, ashaToken);
+    assert.equal(first.status, 201, JSON.stringify(first.data));
+    assert.equal(first.data.package.sightseeingSchedule[0].time, '09:00');
+    const full = await call('POST', '/packages/request', { numberOfPeople: 2, checkInDate: day(260), checkOutDate: day(261), sightseeingSchedule: [{ sightseeing: trekId, date: day(260), time: '09:00' }], phone: '9847012345' }, ashaToken);
+    assert.equal(full.status, 400); assert.match(full.data.message, /only 1 place left on .* at 09:00/);
+    const cal = (await call('GET', `/user/sightseeing/details/${trekId}/calendar?month=${day(260).slice(0, 7)}&guests=2`)).data;
+    const d260 = cal.days.find((d) => d.date === day(260));
+    assert.deepEqual(d260.slots.map((s) => [s.time, s.left, s.available]), [['05:30', 6, true], ['09:00', 1, false]]);
+    const closed = await call('POST', '/packages/request', { numberOfPeople: 1, checkInDate: day(301), checkOutDate: day(302), sightseeingSchedule: [{ sightseeing: trekId, date: day(301) }], phone: '9847012345' }, ashaToken);
+    assert.equal(closed.status, 400); assert.match(closed.data.message, /Forest closed/);
+    const listed = (await call('GET', `/user/sightseeing?checkIn=${day(301)}&checkOut=${day(302)}&guests=1&includeFull=1`)).data.find((a) => a._id === trekId);
+    assert.equal(listed.available, false);
+    const confirmed = await call('PUT', `/admin/packages/${first.data.package._id}/status`, { status: 'confirmed' }, adminToken);
+    assert.equal(confirmed.status, 200);
+    const own = (await call('GET', `/packages/${first.data.package._id}`, undefined, ashaToken)).data;
+    assert.equal(own.sightseeingSchedule[0].sightseeing.meetingPoint, 'KFDC office, Suryanelli', 'confirmed guests get the meeting point');
+    assert.equal(own.sightseeingSchedule[0].sightseeing.operatorPhone, undefined);
+  });
+  await test('settings: advance and Google rating are public; asking owners automatically is not', async () => {
+    assert.equal((await call('PUT', '/admin/settings', { advancePercent: 120 }, adminToken)).status, 400);
+    assert.equal((await call('PUT', '/admin/settings', { googleRating: 7 }, adminToken)).status, 400);
+    const ok = await call('PUT', '/admin/settings', { advancePercent: 40, googleRating: 4.8, googleReviewCount: 212, autoAskOwners: true }, adminToken);
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const pub = (await call('GET', '/settings')).data;
+    assert.equal(pub.advancePercent, 40); assert.equal(pub.googleRating, 4.8); assert.equal(pub.googleReviewCount, 212);
+    assert.equal('autoAskOwners' in pub, false);
+  });
+  await test('with "ask owners automatically" on, a new request emails the owner straight away with yes/no buttons', async () => {
+    sent.length = 0;
+    const r = await call('POST', '/packages/request', { stayId: villaId, roomTypeId: cottageId, numberOfPeople: 2, checkInDate: day(270), checkOutDate: day(271), phone: '9847012345' }, ashaToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const ask = sent.find((e) => e.to === 'joseph@test.invalid');
+    assert.match(ask.subject, /Can you host/); assert.match(ask.html, /owner\/reply\/[\w.-]+\?answer=no/);
+    assert.doesNotMatch(ask.html, /Asha|98470|asha@/);
+    assert.ok((await Package.findById(r.data.package._id).select('+ownerAskedAt').lean()).ownerAskedAt);
+    await Package.updateOne({ _id: r.data.package._id }, { ownerAskedAt: new Date(Date.now() - 7 * 3600000) });
+    await M('JobRun').deleteMany({ key: /^admin-summary/ });
+    const { sendAdminSummary } = require(path.join(SERVER, 'utils/dailyEmails.js'));
+    sent.length = 0;
+    assert.equal(await sendAdminSummary(new Date()), 'sent');
+    const summary = sent.find((e) => e.to === 'admin-inbox@test.invalid');
+    assert.match(summary.html, /Owners who have not answered/); assert.match(summary.subject, /owner to chase/);
+    await call('PUT', '/admin/settings', { autoAskOwners: false, advancePercent: 30 }, adminToken);
+  });
+  await test('a room type with upcoming bookings can\'t be removed; edits keep room ids and costs', async () => {
+    const admin = (await call('GET', `/admin/stays/${villaId}`, undefined, adminToken)).data;
+    const removed = await call('PUT', `/admin/stays/${villaId}`, { roomTypes: admin.roomTypes.filter((t) => t.name !== 'Family Suite') }, adminToken);
+    assert.equal(removed.status, 400); assert.match(removed.data.message, /Family Suite.*upcoming bookings/);
+    const edited = admin.roomTypes.map((t) => (t.name === 'Valley Room' ? { ...t, pricePerNight: 4200 } : t));
+    const ok = await call('PUT', `/admin/stays/${villaId}`, { roomTypes: edited }, adminToken);
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(ok.data.item.pricePerNight, 4200); assert.equal(ok.data.item.roomTypes[0].costPerNight, 3000);
+    assert.equal(ok.data.item.roomTypes[1]._id, cottageId, 'room types keep their ids');
+  });
+  await test('owners get a weekly "is your calendar up to date?" email; one tap confirms it', async () => {
+    sent.length = 0;
+    await Stay.updateOne({ _id: villaId }, { $set: { availabilityUpdatedAt: new Date(Date.now() - 10 * DAY) }, $unset: { availabilityReminderSentAt: 1 } });
+    const { sendCalendarReminders } = require(path.join(SERVER, 'utils/dailyEmails.js'));
+    assert.equal(await sendCalendarReminders(new Date()), 1);
+    assert.equal(await sendCalendarReminders(new Date()), 0, 'once a week');
+    const mail = sent.find((e) => e.to === 'joseph@test.invalid');
+    const token = (mail.html.match(/owner\/check\/([\w.-]+)/) || [])[1];
+    const view = await call('GET', `/owner/calendar-check/${token}`);
+    assert.equal(view.status, 200, JSON.stringify(view.data)); assert.equal(view.data.stay.name, 'Misty Ridge Bungalow');
+    assert.equal((await call('POST', `/owner/calendar-check/${token}`)).status, 200);
+    const fresh = await Stay.findById(villaId).lean();
+    assert.ok(Date.now() - new Date(fresh.availabilityUpdatedAt) < 60000); assert.equal(fresh.availabilityUpdatedBy, 'owner');
+    assert.equal((await call('POST', `/owner/calendar-check/${token.slice(0, -2)}`)).status, 404);
+  });
+  await test('reviews: only from completed trips, through the link in the thank-you email', async () => {
+    sent.length = 0;
+    const done = await call('PUT', `/admin/packages/${villaRequestId}/status`, { status: 'completed' }, adminToken);
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    const mail = sent.find((e) => /Thank you for travelling/.test(e.subject));
+    const token = (mail.html.match(/https:\/\/example-site\.test\/review\/([\w.-]+)/) || [])[1];
+    assert.ok(token, 'review link in the thank-you email');
+    const page = await call('GET', `/reviews/booking/${token}`);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    assert.equal(page.data.name, 'Asha K.'); assert.deepEqual(page.data.items.map((i) => i.itemType), ['stay']);
+    const post = await call('POST', `/reviews/booking/${token}`, { reviews: [{ itemType: 'stay', item: villaId, rating: 5, text: 'Woke up above the clouds', travellerType: 'couple' }] });
+    assert.equal(post.status, 200, JSON.stringify(post.data));
+    let pub = (await call('GET', `/reviews?type=stay&item=${villaId}`)).data;
+    assert.equal(pub.count, 1); assert.equal(pub.average, 5); assert.equal(pub.reviews[0].name, 'Asha K.');
+    assert.equal(pub.reviews[0].booking, undefined); assert.equal(pub.distribution[5], 1);
+    const listed = (await call('GET', '/user/stays/luxury')).data.find((s) => s._id === villaId);
+    assert.equal(listed.rating, 5); assert.equal(listed.reviewCount, 1);
+    await call('POST', `/reviews/booking/${token}`, { reviews: [{ itemType: 'stay', item: villaId, rating: 4 }] });
+    pub = (await call('GET', `/reviews?type=stay&item=${villaId}`)).data;
+    assert.equal(pub.count, 1, 'sending again changes the review'); assert.equal(pub.average, 4);
+    assert.equal((await call('POST', `/reviews/booking/${token}`, { reviews: [{ itemType: 'stay', item: stay._id, rating: 1 }] })).status, 400, 'only this trip');
+    assert.equal((await call('POST', `/reviews/booking/${token}`, { reviews: [{ itemType: 'stay', item: villaId, rating: 9 }] })).status, 400);
+    assert.ok((await call('GET', `/packages/${villaRequestId}`, undefined, ashaToken)).data.reviewToken, 'the booking page has the link too');
+    const all = await call('GET', '/admin/reviews', undefined, adminToken);
+    const review = all.data.find((rv) => rv.itemName === 'Misty Ridge Bungalow');
+    await call('PUT', `/admin/reviews/${review._id}`, { reply: 'Thank you Asha!' }, adminToken);
+    assert.equal((await call('GET', `/reviews?type=stay&item=${villaId}`)).data.reviews[0].reply, 'Thank you Asha!');
+    await call('PUT', `/admin/reviews/${review._id}`, { status: 'hidden' }, adminToken);
+    assert.equal((await call('GET', `/reviews?type=stay&item=${villaId}`)).data.count, 0, 'hidden reviews are not shown');
+    assert.equal((await call('GET', '/reviews/booking/not-a-token')).status, 404);
+    const unfinished = await Package.findOne({ status: 'booked' });
+    const { reviewToken } = require(path.join(SERVER, 'utils/signedLinks.js'));
+    assert.equal((await call('GET', `/reviews/booking/${reviewToken(unfinished)}`)).status, 400, 'not before the trip is complete');
+  });
+  await test('removing an owner signs them out and takes the portal away', async () => {
+    const r = await call('DELETE', `/admin/owners/${ownerId}`, undefined, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await call('GET', '/owner/me', undefined, ownerToken)).status, 401);
+    assert.equal((await User.findById(ownerId)).role, 'user');
+  });
+
+  console.log('\nBike rental agencies');
+  const Agency = M('Agency'); const VehicleHold = M('VehicleHold');
+  const activa = await Transportation.create({ type: 'scooter_rental', name: 'Honda Activa', pricePerDay: 500, costPerDay: 350, totalQuantity: 4, deposit: 2000, helmets: 2, documents: ['Driving licence'], handoverNote: 'We bring it to your stay at 9 AM' });
+  const bullet = await Transportation.create({ type: 'bike_rental', name: 'Classic 350', pricePerDay: 1200, costPerDay: 900, totalQuantity: 2 });
+  const otherActiva = await Transportation.create({ type: 'scooter_rental', name: 'Activa 125', pricePerDay: 500, costPerDay: 400, totalQuantity: 3 });
+  let agencyId; let rentals; let rentalsLogin; let rentalsToken;
+  const freeOn = async (id, from, to) => (await call('GET', `/user/transportation?checkIn=${from}&checkOut=${to}&includeFull=1`)).data.find((v) => v._id === String(id));
+  const rent = (body, token = ashaToken) => call('POST', '/packages/request', { numberOfPeople: 2, phone: '9847012345', ...body }, token);
+
+  await test('admin adds an agency with its bikes and a login: the invitation opens a panel with those bikes only', async () => {
+    sent.length = 0;
+    const r = await call('POST', '/admin/agencies', { name: 'Hill Wheels', contactName: 'Biju', phone: '9447088888', whatsapp: '9447099999', payoutDetails: 'biju@okaxis', email: 'Biju@Test.invalid', vehicles: [activa._id, bullet._id] }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    rentals = r.data.agency; agencyId = rentals._id; rentalsLogin = rentals.accounts[0];
+    assert.deepEqual(rentals.vehicles.map((v) => v.name).sort(), ['Classic 350', 'Honda Activa']);
+    assert.equal(rentals.whatsapp, '+919447099999'); assert.equal(rentalsLogin.active, false);
+    const mail = sent.find((e) => e.to === 'biju@test.invalid');
+    assert.match(mail.subject, /rental panel/);
+    const reset = await call('POST', '/auth/reset-password', { token: linkFrom(mail, 'reset-password'), password: 'hill-wheels-pass' });
+    assert.equal(reset.data.user.role, 'owner'); rentalsToken = reset.data.token;
+    const me = await call('GET', '/owner/me', undefined, rentalsToken);
+    assert.equal(me.status, 200, JSON.stringify(me.data));
+    assert.equal(me.data.agency.name, 'Hill Wheels'); assert.equal(me.data.stays.length, 0);
+    assert.deepEqual(me.data.vehicles.map((v) => [v.name, v.total, v.freeToday]).sort(), [['Classic 350', 2, 2], ['Honda Activa', 4, 4]]);
+    const raw = JSON.stringify(me.data);
+    assert.doesNotMatch(raw, /pricePerDay|500|1200/, 'what guests pay is not shown to the agency');
+    const month = day(200).slice(0, 7);
+    assert.equal((await call('GET', `/owner/vehicles/${otherActiva._id}/calendar?month=${month}`, undefined, rentalsToken)).status, 404, 'not their bike');
+    assert.equal((await call('POST', `/owner/vehicles/${otherActiva._id}/holds`, { from: day(200), to: day(200) }, rentalsToken)).status, 404);
+    assert.equal((await call('GET', '/admin/agencies', undefined, rentalsToken)).status, 403);
+    assert.equal((await call('GET', '/admin/owners', undefined, adminToken)).data.some((o) => o.email === 'biju@test.invalid'), false, 'agencies are not listed with the stay owners');
+    assert.equal((await call('POST', '/admin/agencies', { name: 'Copy', email: 'biju@test.invalid' }, adminToken)).status, 400);
+    assert.equal((await call('POST', '/admin/agencies', { name: '' }, adminToken)).status, 400);
+  });
+
+  await test('guests never see the agency, our cost or the handover note before booking', async () => {
+    const detail = (await call('GET', `/user/transportation/details/${activa._id}`)).data;
+    assert.equal(detail.deposit, 2000); assert.deepEqual(detail.documents, ['Driving licence']);
+    for (const field of ['agency', 'costPerDay', 'handoverNote', 'unavailableDates']) assert.equal(field in detail, false, field);
+    const list = JSON.stringify((await call('GET', '/user/transportation')).data);
+    assert.doesNotMatch(list, /Hill Wheels|costPerDay|handoverNote|"agency"/);
+  });
+
+  await test('the agency writes down its own bookings: overlapping ones add up, and guests see what is left', async () => {
+    const add = (body) => call('POST', `/owner/vehicles/${activa._id}/holds`, body, rentalsToken);
+    const first = await add({ from: day(200), to: day(202), count: 2, note: 'Ramesh, 98470 99999' });
+    assert.equal(first.status, 201, JSON.stringify(first.data));
+    assert.equal((await add({ from: day(202), to: day(203), count: 1 })).status, 201);
+    assert.equal((await add({ from: day(202), to: day(203), count: 5 })).status, 400, 'no more than there are');
+    assert.equal((await add({ from: day(203), to: day(202) })).status, 400);
+    assert.equal((await add({ from: day(-9), to: day(-8) })).status, 400, 'not in the past');
+    assert.equal((await freeOn(activa._id, day(200), day(201))).freeCount, 2);
+    assert.equal((await freeOn(activa._id, day(202), day(203))).freeCount, 1, '2 + 1 out on that day');
+    assert.equal((await freeOn(activa._id, day(203), day(204))).freeCount, 3);
+    assert.equal((await freeOn(activa._id, day(199), day(206))).freeCount, 1, 'the fewest on any day');
+    assert.equal((await freeOn(activa._id, day(200), day(203))).quote.total, 1500);
+    const cal = (await call('GET', `/owner/vehicles/${activa._id}/calendar?month=${day(202).slice(0, 7)}`, undefined, rentalsToken)).data;
+    assert.deepEqual(cal.days.find((d) => d.date === day(202)), { date: day(202), past: false, closed: false, total: 4, out: 3, booked: 0, held: 0, free: 1 });
+    const guestDays = (await call('GET', `/user/transportation/details/${activa._id}/calendar?month=${day(202).slice(0, 7)}&count=2`)).data;
+    assert.deepEqual(guestDays.days.find((d) => d.date === day(202)), { date: day(202), available: false, free: 1 });
+    assert.doesNotMatch(JSON.stringify(guestDays), /Ramesh/);
+    const tooMany = await rent({ transportationId: activa._id, vehicleCount: 2, checkInDate: day(202), checkOutDate: day(203) });
+    assert.equal(tooMany.status, 400); assert.match(tooMany.data.message, /Only 1 × Honda Activa left/);
+    const hold = cal.holds.find((h) => h.from === day(202));
+    assert.equal((await call('DELETE', `/owner/vehicles/${activa._id}/holds/${hold._id}`, undefined, rentalsToken)).status, 200);
+    assert.equal((await call('DELETE', `/owner/vehicles/${activa._id}/holds/${hold._id}`, undefined, rentalsToken)).status, 404);
+    assert.equal((await freeOn(activa._id, day(202), day(203))).freeCount, 2);
+  });
+
+  await test('closing days takes them off the website and opening them brings them back; a full bike is shown as full', async () => {
+    const shut = await call('PUT', `/owner/vehicles/${bullet._id}/availability`, { from: day(210), to: day(211), close: true }, rentalsToken);
+    assert.equal(shut.status, 200, JSON.stringify(shut.data));
+    const full = await freeOn(bullet._id, day(211), day(213));
+    assert.equal(full.available, false); assert.equal(full.freeCount, 0);
+    assert.equal((await call('GET', `/user/transportation?checkIn=${day(211)}&checkOut=${day(213)}`)).data.some((v) => v._id === String(bullet._id)), false);
+    const refused = await rent({ transportationId: bullet._id, checkInDate: day(210), checkOutDate: day(211) });
+    assert.equal(refused.status, 400); assert.match(refused.data.message, /not available/);
+    await call('PUT', `/owner/vehicles/${bullet._id}/availability`, { from: day(210), to: day(211), close: false }, rentalsToken);
+    assert.equal((await freeOn(bullet._id, day(211), day(213))).freeCount, 2);
+    const stored = await Transportation.findById(bullet._id).lean();
+    assert.equal(stored.availabilityUpdatedBy, 'owner'); assert.ok(stored.availabilityUpdatedAt);
+    const board = (await call('GET', `/owner/vehicles/board?from=${day(199)}`, undefined, rentalsToken)).data;
+    assert.equal(board.days.length, 14); assert.equal(board.vehicles.length, 2);
+    assert.equal(board.vehicles.find((v) => v.name === 'Honda Activa').days.find((d) => d.date === day(200)).free, 2);
+    const adminBoard = (await call('GET', '/admin/vehicle-board', undefined, adminToken)).data;
+    assert.equal(adminBoard.vehicles.find((v) => v.name === 'Honda Activa').agency.name, 'Hill Wheels');
+    assert.equal((await call('GET', '/admin/vehicle-board', undefined, rentalsToken)).status, 403);
+  });
+
+  let rentId;
+  await test('a guest rents 2 scooters: the agency sees the days and its money, never the guest\'s contact or price', async () => {
+    sent.length = 0;
+    const r = await rent({ transportationId: activa._id, vehicleCount: 2, checkInDate: day(220), checkOutDate: day(223), specialRequests: 'Call me on 98470 12345 please' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    rentId = r.data.package._id;
+    assert.equal(r.data.package.pricing.grandTotal, 3000);
+    for (const field of ['vehicleCost', 'vehicleAskedAt', 'vehicleReply', 'vehiclePayout']) assert.equal(field in r.data.package, false, field);
+    assert.doesNotMatch(JSON.stringify(r.data.package), /Hill Wheels|handoverNote/);
+    const team = sent.find((e) => e.to === 'admin-inbox@test.invalid');
+    assert.match(team.html, /Bike agency:<\/strong> Hill Wheels, Biju/); assert.match(team.html, /wa\.me\/919447099999/);
+    assert.doesNotMatch(sent.find((e) => e.to === 'asha@test.invalid').html, /Hill Wheels|Biju/);
+    const [req] = (await call('GET', '/owner/requests', undefined, rentalsToken)).data;
+    assert.equal(req.kind, 'vehicle'); assert.equal(req.label, '2 × Honda Activa'); assert.equal(req.nights, 3);
+    assert.equal(req.payout, 350 * 2 * 3); assert.equal(req.guestName, undefined);
+    assert.doesNotMatch(JSON.stringify(req), /3000|98470|Asha|asha@/);
+    assert.equal((await freeOn(activa._id, day(221), day(222))).freeCount, 2, 'held for the request');
+  });
+
+  await test('ask the agency on WhatsApp: the link answers without signing in, and the team is told', async () => {
+    sent.length = 0;
+    const info = (await call('GET', `/admin/packages/${rentId}/owner?part=vehicle`, undefined, adminToken)).data;
+    assert.equal(info.agencyName, 'Hill Wheels'); assert.equal(info.ownerName, 'Biju'); assert.equal(info.stayCost, 2100); assert.equal(info.payoutDetails, 'biju@okaxis');
+    const message = decodeURIComponent(info.whatsappLink);
+    assert.match(message, /2 × Honda Activa/); assert.doesNotMatch(message, /Asha|98470|3,000/);
+    assert.equal((await call('GET', `/admin/packages/${rentId}/owner`, undefined, adminToken)).status, 400, 'no stay in this booking');
+    const asked = await call('POST', `/admin/packages/${rentId}/ask-owner`, { part: 'vehicle', channel: 'email' }, adminToken);
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    const ask = sent.find((e) => e.to === 'biju@test.invalid');
+    assert.match(ask.subject, /Is it free\? Request #.* for 2 × Honda Activa/); assert.doesNotMatch(ask.html, /Asha|98470/); assert.match(ask.html, /2,100/);
+    const token = info.replyLink.split('/owner/reply/')[1];
+    const view = await call('GET', `/owner/reply/${token}`);
+    assert.equal(view.data.request.kind, 'vehicle'); assert.equal(view.data.open, true);
+    assert.equal((await call('POST', `/owner/reply/${token}`, { answer: 'no', note: 'All out that week' })).status, 200);
+    assert.match(sent.find((e) => e.to === 'admin-inbox@test.invalid').subject, /Hill Wheels: NO, not free/);
+    const saved = await Package.findById(rentId).select('+vehicleReply +ownerReply').lean();
+    assert.equal(saved.vehicleReply.answer, 'no'); assert.equal(saved.ownerReply, undefined);
+  });
+
+  await test('the agency said no: the team moves the booking to another agency\'s bike, the guest\'s price stays', async () => {
+    const other = (await call('POST', '/admin/agencies', { name: 'Tea County Bikes', phone: '9447077777', email: 'tea@test.invalid', vehicles: [otherActiva._id] }, adminToken)).data.agency;
+    assert.equal(other.vehicles[0].name, 'Activa 125');
+    const options = (await call('GET', `/admin/packages/${rentId}/vehicles`, undefined, adminToken)).data;
+    const option = options.find((v) => v.name === 'Activa 125');
+    assert.deepEqual([option.free, option.enough, option.cost, option.agency], [3, true, 2400, 'Tea County Bikes']);
+    assert.equal(options.find((v) => v.current).name, 'Honda Activa');
+    sent.length = 0;
+    const oldLink = (await call('GET', `/admin/packages/${rentId}/owner?part=vehicle`, undefined, adminToken)).data.replyLink.split('/owner/reply/')[1];
+    const moved = await call('PUT', `/admin/packages/${rentId}/vehicle`, { transportationId: otherActiva._id }, adminToken);
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    const p = moved.data.package;
+    assert.equal(p.transportationId.name, 'Activa 125'); assert.equal(p.pricing.grandTotal, 3000);
+    assert.equal(p.vehicleCost, 2400); assert.equal(p.costTotal, 2400); assert.equal(p.vehicleReply, undefined); assert.equal(p.vehicleAskedAt, undefined);
+    assert.equal((await call('GET', `/owner/reply/${oldLink}`)).status, 404, 'the old agency\'s link stops working');
+    assert.match(sent.find((e) => e.to === 'biju@test.invalid').subject, /Booking cancelled/);
+    assert.equal((await freeOn(activa._id, day(221), day(222))).freeCount, 4, 'free again at the first agency');
+    assert.equal((await freeOn(otherActiva._id, day(221), day(222))).freeCount, 1);
+    await call('POST', `/admin/transportation/${activa._id}/holds`, { from: day(220), to: day(222), count: 3 }, adminToken);
+    const back = await call('PUT', `/admin/packages/${rentId}/vehicle`, { transportationId: activa._id }, adminToken);
+    assert.equal(back.status, 409); assert.equal(back.data.canForce, true);
+    assert.equal((await call('PUT', `/admin/packages/${rentId}/vehicle`, { transportationId: activa._id, force: true }, adminToken)).status, 200);
+    const [hold] = await VehicleHold.find({ vehicle: activa._id, from: new Date(day(220)) });
+    assert.equal(hold.by, 'admin');
+    await call('DELETE', `/admin/transportation/${activa._id}/holds/${hold._id}`, undefined, adminToken);
+    const deleted = await call('DELETE', `/admin/agencies/${other._id}`, undefined, adminToken);
+    assert.equal(deleted.status, 200); assert.equal((await Transportation.findById(otherActiva._id).select('+agency').lean()).agency, undefined);
+    assert.equal((await User.findOne({ email: 'tea@test.invalid' })).role, 'user');
+  });
+
+  await test('confirmed: the guest gets the handover note, the agency the first name; an own booking on top warns the team', async () => {
+    sent.length = 0;
+    const r = await call('PUT', `/admin/packages/${rentId}/status`, { status: 'confirmed' }, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const guestMail = sent.find((e) => e.to === 'asha@test.invalid');
+    assert.match(guestMail.html, /We bring it to your stay at 9 AM/); assert.match(guestMail.html, /Driving licence/); assert.doesNotMatch(guestMail.html, /Hill Wheels|Biju/);
+    const agencyMail = sent.find((e) => e.to === 'biju@test.invalid');
+    assert.match(agencyMail.subject, /Booking confirmed/); assert.match(agencyMail.html, /Asha K\./); assert.doesNotMatch(agencyMail.html, /98470|asha@|3,000/);
+    const own = (await call('GET', `/packages/${rentId}`, undefined, ashaToken)).data;
+    assert.equal(own.transportationId.handoverNote, 'We bring it to your stay at 9 AM'); assert.equal('agency' in own.transportationId, false);
+    const [upcoming] = (await call('GET', '/owner/bookings', undefined, rentalsToken)).data;
+    assert.equal(upcoming.guestName, 'Asha K.'); assert.equal(upcoming.payout, 2100);
+    sent.length = 0;
+    const over = await call('POST', `/owner/vehicles/${activa._id}/holds`, { from: day(221), to: day(221), count: 3 }, rentalsToken);
+    assert.equal(over.status, 201); assert.deepEqual(over.data.clashes.map((c) => [c.booked, c.open]), [[2, 1]]);
+    assert.match(sent.find((e) => e.to === 'admin-inbox@test.invalid').subject, /Honda Activa: agency needs vehicles that are booked/);
+    const month = (await call('GET', `/admin/transportation/${activa._id}/calendar?month=${day(221).slice(0, 7)}`, undefined, adminToken)).data;
+    assert.equal(month.days.find((d) => d.date === day(221)).free, 0); assert.equal(month.bookings.find((b) => b._id === rentId).name, 'Asha Kumar');
+  });
+
+  await test('what we paid the agency: recorded, emailed and shown in its panel; the dashboard counts it', async () => {
+    sent.length = 0;
+    const r = await call('PUT', `/admin/packages/${rentId}/owner-payout`, { part: 'vehicle', amount: 2100, paidOn: day(0), method: 'cash' }, adminToken);
+    assert.equal(r.status, 200, JSON.stringify(r.data)); assert.match(r.data.message, /Agency payment of ₹2,100 saved/);
+    assert.match(sent.find((e) => e.to === 'biju@test.invalid').subject, /Payment sent: ₹2,100/);
+    assert.equal((await call('GET', '/owner/bookings', undefined, rentalsToken)).data[0].paid.amount, 2100);
+    const dash = (await call('GET', '/admin/dashboard', undefined, adminToken)).data;
+    for (const field of ['agencyRepliesWaiting', 'agencyPayoutsDue', 'vehiclesOut', 'staleVehicles']) assert.equal(typeof dash[field], 'number', field);
+  });
+
+  await test('the agency is asked to check its calendar; one tap confirms all its bikes', async () => {
+    sent.length = 0;
+    await Transportation.updateMany({ agency: agencyId }, { $set: { availabilityUpdatedAt: new Date(Date.now() - 5 * DAY) } });
+    const { sendAgencyReminders } = require(path.join(SERVER, 'utils/dailyEmails.js'));
+    assert.equal(await sendAgencyReminders(new Date()), 1);
+    assert.equal(await sendAgencyReminders(new Date()), 0, 'not twice');
+    const mail = sent.find((e) => e.to === 'biju@test.invalid');
+    assert.match(mail.html, /Honda Activa/); assert.match(mail.html, /Classic 350/);
+    const token = (mail.html.match(/owner\/check\/([\w.-]+)/) || [])[1];
+    assert.equal((await call('GET', `/owner/calendar-check/${token}`)).data.stay.name, 'Hill Wheels');
+    assert.equal((await call('POST', `/owner/calendar-check/${token}`)).status, 200);
+    for (const v of await Transportation.find({ agency: agencyId }).lean()) assert.ok(Date.now() - new Date(v.availabilityUpdatedAt) < 60000);
+    assert.equal((await call('POST', '/owner/vehicles/confirm', {}, rentalsToken)).status, 200);
+  });
+
+  await test('admin edits a bike: its facts and agency are saved; one person can run an agency and own a stay', async () => {
+    const edit = await call('PUT', `/admin/transportation/${bullet._id}`, { engineCc: 350, gear: 'manual', helmets: 2, kmPerDay: '', agency: agencyId, handover: 'both' }, adminToken);
+    assert.equal(edit.status, 200, JSON.stringify(edit.data));
+    const item = (await call('GET', `/admin/transportation/${bullet._id}`, undefined, adminToken)).data;
+    assert.equal(item.engineCc, 350); assert.equal(item.gear, 'manual'); assert.equal(String(item.agency._id || item.agency), agencyId);
+    assert.equal((await call('PUT', `/admin/transportation/${bullet._id}`, { agency: String(stay._id) }, adminToken)).status, 400, 'not an agency');
+    const both = await call('POST', '/admin/owners', { name: 'Biju', email: 'biju@test.invalid', stays: [stay._id] }, adminToken);
+    assert.equal(both.status, 201, JSON.stringify(both.data));
+    const me = (await call('GET', '/owner/me', undefined, rentalsToken)).data;
+    assert.equal(me.stays.length, 1); assert.equal(me.vehicles.length, 2);
+    await call('DELETE', `/admin/owners/${rentalsLogin._id}`, undefined, adminToken);
+    const after = (await call('GET', '/owner/me', undefined, rentalsToken)).data;
+    assert.equal(after.stays.length, 0); assert.equal(after.vehicles.length, 2, 'still runs the agency');
+    assert.equal((await call('DELETE', `/admin/agencies/${agencyId}/logins/${rentalsLogin._id}`, undefined, adminToken)).status, 200);
+    assert.equal((await call('GET', '/owner/me', undefined, rentalsToken)).status, 401);
+    assert.equal(await Agency.countDocuments({ _id: agencyId }), 1);
   });
 
   console.log('\nEmail sending');
