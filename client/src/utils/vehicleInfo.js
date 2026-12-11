@@ -75,7 +75,7 @@ export const loadVehicleMonth = ([id, month, count]) => userAPI.getVehicleCalend
 // Whether `count` of them are free for the dates (`free` is how many there are), in one line.
 export const vehicleAvailability = (vehicle, free, count) => {
   if (free === undefined) return null;
-  if (free <= 0) return { ok: false, text: 'All out on your dates. Try other dates in the calendar.' };
+  if (free <= 0) return { ok: false, text: 'All out on your dates.' };
   if (free < count) return { ok: false, text: `Only ${vehicleWords(vehicle, free)} of this kind free on your dates.` };
   return { ok: true, text: `Available for your dates${free <= 2 ? `: only ${free} left` : ''}` };
 };

@@ -44,7 +44,7 @@ const questions = (accountHours, guestHours) => [
       <>
         Yes. <Link to="/search" className={inline}>Search with your dates</Link> and choose Book Just One Thing, or open any{' '}
         <Link to="/stays" className={inline}>stay</Link>, <Link to="/experiences" className={inline}>experience</Link> or{' '}
-        <Link to="/vehicles" className={inline}>vehicle</Link>, add it to your trip and send the request. A trip can be a single item.
+        <Link to="/vehicles" className={inline}>vehicle</Link> and tap Request to Book.
       </>
     )
   },

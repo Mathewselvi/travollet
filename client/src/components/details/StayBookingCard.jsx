@@ -1,35 +1,30 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BedDouble, CalendarDays, Check, PlaneTakeoff, Search, Users, UtensilsCrossed } from 'lucide-react';
-import { Availability, DateField, Or, Safe, SelectField } from './BookingFields';
+import { Availability, Chosen, DateField, Or, Safe, SelectField } from './BookingFields';
 import QuoteBox from './QuoteBox';
 import { cardBox, greenButton, outlineButton, textLink } from '../../utils/bookingStyles';
-import { daysSince, formatDate, formatMoney, mealLabel, plural, timeAgo } from '../../utils/format';
+import { daysSince, formatDateRange, formatMoney, mealLabel, plural, timeAgo } from '../../utils/format';
 
 const TABS = [
   { id: 'check', label: 'Check Availability', icon: CalendarDays },
   { id: 'book', label: 'Book Your Stay', icon: BedDouble }
 ];
 
-// The booking card beside the stay's photos (under them on phones). "Check Availability" takes the dates (from the
-// availability calendar) and the guests; "Book Your Stay" shows what is free for them, the room
-// and meals, the exact price and "Request to Book". Nothing is paid online.
-const StayBookingCard = ({
-  cardRef, tab, onTab, stay, dates, guests, guestOptions, nights, datesReady, onOpenPicker, onGuests, onCheck,
-  hasRoomTypes, roomTypeId, onRoom, mealPlan, onMeal, quote, quoteLoading, quoteError, availability, askSimilar,
-  inTrip, onAddToTrip, onRequest, holdHours
-}) => {
+// For a visitor without dates: "Check Availability" takes them (from the availability calendar)
+// and the guests.
+const AskDates = ({ stay, dateFields, guestField, onOpenPicker, inTrip, onAddToTrip }) => {
+  const [tab, setTab] = useState('check');
   const switchByKey = (event) => {
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
     event.preventDefault();
     const other = tab === 'check' ? 'book' : 'check';
-    onTab(other);
+    setTab(other);
     document.getElementById(`stay-tab-${other}`)?.focus();
   };
-  const checked = stay.availabilityUpdatedAt;
-  const fresh = daysSince(checked) <= 7;
 
   return (
-    <div ref={cardRef} id="booking-card" className={cardBox}>
+    <>
       <div role="tablist" aria-label="Your stay" className="grid grid-cols-2 border-b border-gray-200 px-2">
         {TABS.map((item) => {
           const Icon = item.icon;
@@ -43,7 +38,7 @@ const StayBookingCard = ({
               aria-selected={active}
               aria-controls="stay-tab-panel"
               tabIndex={active ? 0 : -1}
-              onClick={() => onTab(item.id)}
+              onClick={() => setTab(item.id)}
               onKeyDown={switchByKey}
               className={`relative flex items-center justify-center gap-2 px-1 py-4 text-[13px] font-semibold transition-colors sm:text-sm ${active ? 'text-[#153221]' : 'text-gray-400 hover:text-[#153221]'}`}
             >
@@ -56,19 +51,14 @@ const StayBookingCard = ({
       </div>
 
       <div id="stay-tab-panel" role="tabpanel" aria-labelledby={`stay-tab-${tab}`} className="space-y-4 p-5 sm:p-6">
-        {tab === 'check' && (
+        {tab === 'check' ? (
           <>
-            <div className="grid grid-cols-2 gap-3">
-              <DateField id="stay-check-in" label="Check-in" value={dates.checkIn} onClick={onOpenPicker} />
-              <DateField id="stay-check-out" label="Check-out" value={dates.checkOut} onClick={onOpenPicker} />
-            </div>
-            <SelectField id="stay-guests" label="Guests" icon={Users} value={guests} onChange={(e) => onGuests(Number(e.target.value))}>
-              {guestOptions.map((n) => <option key={n} value={n}>{plural(n, 'Guest')}</option>)}
-            </SelectField>
+            <div className="grid grid-cols-2 gap-3">{dateFields}</div>
+            {guestField}
             <p className="text-sm text-gray-500">
               From <strong className="font-semibold text-black">{formatMoney(stay.pricePerNight)}</strong> a night · sleeps {stay.maxOccupancy}{stay.totalRooms > 1 ? ' a room' : ''}
             </p>
-            <button type="button" onClick={onCheck} className={greenButton}>
+            <button type="button" onClick={onOpenPicker} className={greenButton}>
               <Search className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" /> Check Availability
             </button>
             <Or />
@@ -83,9 +73,7 @@ const StayBookingCard = ({
             )}
             <Safe>Your booking is safe &amp; secure</Safe>
           </>
-        )}
-
-        {tab === 'book' && !datesReady && (
+        ) : (
           <>
             <p className="py-2 text-center text-gray-600">Choose your dates to see the rooms that are free and your exact price.</p>
             <button type="button" onClick={onOpenPicker} className={greenButton}>
@@ -93,22 +81,62 @@ const StayBookingCard = ({
             </button>
           </>
         )}
+      </div>
+    </>
+  );
+};
 
-        {tab === 'book' && datesReady && (
-          <>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="font-semibold">{formatDate(dates.checkIn, { year: undefined })} – {formatDate(dates.checkOut)}</p>
-                <p className="text-sm text-gray-500">{plural(nights, 'night')} · {plural(guests, 'guest')}</p>
-              </div>
-              <button type="button" onClick={() => onTab('check')} aria-label="Change dates or guests" className="shrink-0 text-sm font-medium underline underline-offset-4 hover:text-gray-600">Change</button>
-            </div>
+// The booking card beside the stay's photos (under them on phones). Once the dates are known
+// (from the Stays page, the search or the calendar here) it never asks for them: it shows what
+// is free for them, the room and meals, the exact price and "Request to Book". Nothing is paid
+// online.
+const StayBookingCard = ({
+  cardRef, stay, dates, guests, guestOptions, nights, datesReady, onOpenPicker, onGuests,
+  rooms, roomTypeId, onRoom, mealPlan, onMeal, quote, quoteLoading, quoteError, availability, askSimilar, othersLink,
+  inTrip, onAddToTrip, onRequest, holdHours
+}) => {
+  const checked = stay.availabilityUpdatedAt;
+  const fresh = daysSince(checked) <= 7;
+  const dateFields = (
+    <>
+      <DateField id="stay-check-in" label="Check-in" value={dates.checkIn} onClick={onOpenPicker} />
+      <DateField id="stay-check-out" label="Check-out" value={dates.checkOut} onClick={onOpenPicker} />
+    </>
+  );
+  const guestField = (
+    <SelectField id="stay-guests" label="Guests" icon={Users} value={guests} onChange={(e) => onGuests(Number(e.target.value))}>
+      {guestOptions.map((n) => <option key={n} value={n}>{plural(n, 'Guest')}</option>)}
+    </SelectField>
+  );
+
+  return (
+    <div ref={cardRef} id="booking-card" className={cardBox}>
+      {!datesReady ? (
+        <AskDates stay={stay} dateFields={dateFields} guestField={guestField} onOpenPicker={onOpenPicker} inTrip={inTrip} onAddToTrip={onAddToTrip} />
+      ) : (
+        <>
+          <h2 className="flex items-center gap-2.5 border-b border-gray-200 px-5 py-4 font-semibold text-[#153221] sm:px-6">
+            <BedDouble className="h-5 w-5 shrink-0" strokeWidth={1.9} aria-hidden="true" /> Book Your Stay
+          </h2>
+          <div className="space-y-4 p-5 sm:p-6">
+            <Chosen
+              key={`${dates.checkIn}|${dates.checkOut}`}
+              title={formatDateRange(dates.checkIn, dates.checkOut)}
+              detail={`${plural(nights, 'night')} · ${plural(guests, 'guest')}`}
+              label="Change dates or guests"
+            >
+              {dateFields}
+              <div className="sm:col-span-2">{guestField}</div>
+            </Chosen>
 
             {availability && <Availability state={availability} extra={fresh ? `checked ${timeAgo(checked)}` : ''} askLink={askSimilar} />}
+            {availability?.ok === false && (
+              <p className="text-sm"><Link to={othersLink} className={textLink}>See the stays that are free on your dates</Link></p>
+            )}
 
-            {hasRoomTypes && (
+            {rooms.length > 0 && (
               <SelectField id="stay-room" label="Room" icon={BedDouble} value={roomTypeId} onChange={(e) => onRoom(e.target.value)}>
-                {stay.roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} (sleeps {r.maxOccupancy})</option>)}
+                {rooms.map((r) => <option key={r._id} value={r._id}>{r.name} (sleeps {r.maxOccupancy})</option>)}
               </SelectField>
             )}
             {stay.mealPlans?.length > 0 && (
@@ -126,14 +154,10 @@ const StayBookingCard = ({
               Request to Book
             </button>
             <Safe>Nothing is paid online. We confirm within {holdHours} hours.</Safe>
-            <p className="text-center text-sm">
-              {inTrip
-                ? <Link to="/customize" className={textLink}>In your trip: continue planning</Link>
-                : <button type="button" onClick={onAddToTrip} className={textLink}>Or add it to your trip</button>}
-            </p>
-          </>
-        )}
-      </div>
+            {inTrip && <p className="text-center text-sm"><Link to="/customize" className={textLink}>In your trip: continue planning</Link></p>}
+          </div>
+        </>
+      )}
     </div>
   );
 };

@@ -4,6 +4,7 @@ import ImageUploader from './ImageUploader';
 import PageLoader from '../ui/PageLoader';
 import { catalogAPI } from '../../utils/api';
 import { toast } from '../../utils/toast';
+import { imagesUploading } from '../../utils/upload';
 import useAsync from '../../utils/useAsync';
 
 const LABEL = 'block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2';
@@ -421,6 +422,7 @@ const FormBody = ({ resource, initial, id, refs }) => {
     event.preventDefault();
     const problem = validate(resource, values);
     if (problem) return toast.error(problem);
+    if (imagesUploading()) return toast.error('A photo is still being added. Please wait a moment, then save.');
     setSaving(true);
     try {
       const payload = toPayload(resource, values);

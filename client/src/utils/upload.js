@@ -38,9 +38,30 @@ const signedForm = (file, signed) => {
   return form;
 };
 
+// Sends one picture (a file, or the address of a picture on the internet, which Cloudinary then
+// copies). Resolves to { imageUrl, publicId }.
+const sendImage = async (file, signed, name) => {
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${signed.cloudName}/image/upload`, { method: 'POST', body: signedForm(file, signed) });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error?.message || `Upload failed for ${name}.`);
+  return { imageUrl: body.secure_url, publicId: body.public_id };
+};
+
+// How many pictures are on their way, so a form is not saved without them.
+let running = 0;
+export const imagesUploading = () => running > 0;
+const whileRunning = async (work) => {
+  running += 1;
+  try {
+    return await work();
+  } finally {
+    running -= 1;
+  }
+};
+
 // Uploads image files straight from the browser to Cloudinary (never through our server, so
 // there is no size limit from Vercel). Resolves to [{ imageUrl, publicId }].
-export const uploadImages = async (fileList, onProgress) => {
+export const uploadImages = (fileList, onProgress) => whileRunning(async () => {
   const files = Array.from(fileList || []);
   if (!files.length) return [];
 
@@ -55,14 +76,90 @@ export const uploadImages = async (fileList, onProgress) => {
     const file = await shrinkIfLarge(files[i]);
     if (file.size > MAX_BYTES) throw new Error(`${files[i].name} is larger than 10 MB.`);
 
-    const response = await fetch(`https://api.cloudinary.com/v1_1/${signed.cloudName}/image/upload`, { method: 'POST', body: signedForm(file, signed) });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error?.message || `Upload failed for ${files[i].name}.`);
-    results.push({ imageUrl: body.secure_url, publicId: body.public_id });
+    results.push(await sendImage(file, signed, files[i].name));
   }
   onProgress?.(files.length, files.length);
   return results;
+});
+
+export const MAX_LINKS = 20;
+
+// The address of the picture itself, from what people paste: a picture's address, a Google Drive
+// or Dropbox share link, a Google Images result, or the picture as text ("data:image…", which
+// Google Images gives for its small previews). '' when it is none of these.
+const pictureAddress = (pasted) => {
+  const text = pasted.trim();
+  if (/^data:image\/(jpe?g|png|webp|avif);base64,/i.test(text)) return text;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return '';
+  }
+  if (!url.hostname.includes('.')) return '';
+  if (url.hostname === 'drive.google.com') {
+    const id = (/\/file\/d\/([\w-]+)/.exec(url.pathname) || [])[1] || url.searchParams.get('id');
+    return id ? `https://lh3.googleusercontent.com/d/${id}=w2400` : '';
+  }
+  if (/^(www\.)?google\./.test(url.hostname)) return url.searchParams.get('imgurl') || '';
+  if (/(^|\.)dropbox\.com$/.test(url.hostname)) {
+    url.searchParams.delete('dl');
+    url.searchParams.set('raw', '1');
+  }
+  return url.href;
 };
+
+// Whether the address really shows a picture here, on our website.
+const showsPicture = (address) => new Promise((resolve) => {
+  const image = new Image();
+  const timer = setTimeout(() => resolve(false), 15000);
+  const finish = (ok) => () => {
+    clearTimeout(timer);
+    resolve(ok);
+  };
+  image.onload = finish(true);
+  image.onerror = finish(false);
+  image.src = address;
+});
+
+// Copies the picture into our own storage, so it stays when the other website removes it. When
+// that website does not let us copy it but the picture shows, its address is used as it is
+// (`linked`). Resolves to { imageUrl, publicId, linked }, or null when it is not a picture.
+const addLink = async (pasted, signed) => {
+  const address = pictureAddress(pasted);
+  if (!address) return null;
+  if (signed && !address.startsWith(`https://res.cloudinary.com/${signed.cloudName}/`)) {
+    try {
+      return await sendImage(address, signed, 'the link');
+    } catch (error) {
+      if (/too large/i.test(error.message)) return null;
+    }
+  }
+  if (!address.startsWith('https://') || !await showsPicture(address)) return null;
+  return { imageUrl: address, linked: !signed || !address.startsWith(`https://res.cloudinary.com/${signed.cloudName}/`) };
+};
+
+// Adds pictures from their addresses, one per line. Resolves to { images, failed } (`failed` is
+// the links that are not pictures).
+export const addImageLinks = (text) => whileRunning(async () => {
+  const links = String(text || '').split(/\s+/).filter(Boolean);
+  if (!links.length) throw new Error('Paste an image URL first.');
+  if (links.length > MAX_LINKS) throw new Error(`Please add up to ${MAX_LINKS} links at a time.`);
+  // Without our storage the pictures are shown from their own website.
+  const signed = await adminAPI.getUploadSignature().then((r) => r.data).catch(() => null);
+  const images = [];
+  const failed = [];
+  for (const link of links) {
+    const image = await addLink(link, signed);
+    if (image) images.push(image);
+    else failed.push(link);
+  }
+  return { images, failed };
+});
+
+// What to tell the admin about links that are not pictures.
+export const linkProblem = (failed) => `${failed.length === 1 ? 'That link does not open a picture' : `${failed.length} of the links do not open a picture`}, or it is larger than 10 MB. Press and hold the photo (or right-click it), choose "Copy image address" and paste that.`;
+export const LINKED_NOTE = 'Added, but the other website did not let us keep a copy. If they remove the photo, it disappears from your website too.';
 
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v'];
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // Cloudinary's free plan limit per video

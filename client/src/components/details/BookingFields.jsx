@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { CalendarDays, Check, ChevronDown, CircleAlert, ShieldCheck } from 'lucide-react';
 import { fieldBox } from '../../utils/bookingStyles';
 import { formatDate } from '../../utils/format';
@@ -33,6 +34,27 @@ export const SelectField = ({ id, label, icon, value, onChange, half = false, ch
         <select id={id} value={value} onChange={onChange} className="bare-field block h-7 w-full cursor-pointer appearance-none truncate border-0 p-0 pr-7 text-base font-medium text-[#141414] focus:outline-none md:text-[15px]">{children}</select>
       </div>
       <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#1d3a29]" strokeWidth={2} aria-hidden="true" />
+    </div>
+  );
+};
+
+// The dates (or day) and group the visitor already chose, in two lines, instead of asking again.
+// "Change" brings up the fields (`children`).
+export const Chosen = ({ title, detail, label, children }) => {
+  const [changing, setChanging] = useState(false);
+  return (
+    <div className="rounded-xl border border-gray-200 px-3.5 py-3">
+      <div className="flex items-center gap-3">
+        <CalendarDays className="hidden h-5 w-5 shrink-0 text-[#1d3a29] sm:block" strokeWidth={1.7} aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold leading-snug">{title}</p>
+          <p className="text-sm text-gray-500">{detail}</p>
+        </div>
+        <button type="button" onClick={() => setChanging(!changing)} aria-expanded={changing} aria-label={changing ? 'Done changing' : label} className="shrink-0 py-2 text-sm font-medium underline underline-offset-4 hover:text-gray-600">
+          {changing ? 'Done' : 'Change'}
+        </button>
+      </div>
+      {changing && <div className="mt-3 grid gap-3 sm:grid-cols-2">{children}</div>}
     </div>
   );
 };

@@ -10,6 +10,7 @@ import {
   addDaysInput, formatDate, formatDateTime, formatMoney, fromDateTimeInput, mealLabel, nightsBetween, plural,
   slotText, toDateTimeInput, todayInput, vehicleTypeLabel
 } from '../utils/format';
+import { forgetDates, knownDates, rememberDates } from '../utils/guestDates';
 import { firstImage, handleImageError, hideBrokenImage, optimizedImage } from '../utils/images';
 import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
 import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
@@ -68,7 +69,7 @@ const priceRange = (stays) => {
 };
 
 // Where the form starts: the saved draft (after logging in or visiting a stay's page), dates from
-// a link or from a stay's page, then anything added to the trip while browsing.
+// a link or already chosen on another page, then anything added to the trip while browsing.
 const initialForm = (searchParams, trip) => {
   const urlDates = { checkIn: searchParams.get('checkIn') || '', checkOut: searchParams.get('checkOut') || '' };
   const hasUrlDates = Boolean(urlDates.checkIn && urlDates.checkOut);
@@ -78,12 +79,16 @@ const initialForm = (searchParams, trip) => {
 
   if (draft && !draft.editingId) {
     const category = urlStyle || draft.category;
-    if (!hasUrlDates) return { ...draft, category, datesConfirmed: Boolean(draft.datesConfirmed && validDates(draft.dates)) };
+    if (!hasUrlDates) {
+      const confirmed = Boolean(draft.datesConfirmed && validDates(draft.dates));
+      const chosen = confirmed ? null : knownDates(trip);
+      return { ...draft, category, dates: { ...draft.dates, ...chosen }, datesConfirmed: confirmed || Boolean(chosen) };
+    }
     const dates = { ...draft.dates, ...urlDates, guests: urlGuests || draft.dates?.guests || 2 };
     return { ...draft, category, dates, datesConfirmed: validDates(dates) };
   }
 
-  const tripDates = !hasUrlDates && validDates(trip.dates) ? trip.dates : null;
+  const tripDates = hasUrlDates ? null : knownDates(trip) || (validDates(trip.dates) ? trip.dates : null);
   const dates = tripDates
     ? { checkIn: tripDates.checkIn, checkOut: tripDates.checkOut, guests: Number(tripDates.guests) || 2, rooms: '' }
     : { ...urlDates, guests: urlGuests || 2, rooms: '' };
@@ -465,6 +470,7 @@ const CustomizePage = () => {
     // The guide moves on from the dates (or back to where it was, after changing dates).
     if (guideStep === 'dates') setGuideStep(firstGuideStep({ ...form, datesConfirmed: true }));
     // Keep each experience on a day inside the new dates.
+    rememberDates({ checkIn: dates.checkIn, checkOut: dates.checkOut, guests: count });
     setForm((prev) => ({
       ...prev,
       datesConfirmed: true,
@@ -502,6 +508,7 @@ const CustomizePage = () => {
     if (!ok) return;
     clearDraft();
     clearTrip();
+    forgetDates();
     setForm(initialForm(new URLSearchParams(), { stay: null, transportation: null, sightseeing: [], dates: null }));
     setGuideStep('dates');
     scrollToTop();

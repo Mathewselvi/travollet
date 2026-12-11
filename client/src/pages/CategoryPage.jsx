@@ -1,9 +1,11 @@
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { useContent } from '../context/hooks';
+import { useContent, useTrip } from '../context/hooks';
 import ItemCard from '../components/ItemCard';
 import SkeletonLoader from '../components/common/SkeletonLoader';
 import { userAPI } from '../utils/api';
-import { formatMoney } from '../utils/format';
+import { datedNote } from '../utils/datedNote';
+import { formatDateRange, formatMoney, plural } from '../utils/format';
+import { datesQuery, knownDates } from '../utils/guestDates';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -29,10 +31,11 @@ const CATEGORY_INFO = {
   }
 };
 
-const loadCategory = (category) => Promise.all([
-  userAPI.getStays(category),
-  userAPI.getTransportation(),
-  userAPI.getSightseeing()
+// With the visitor's dates, only what is free for them.
+const loadCategory = ([category, dates]) => Promise.all([
+  userAPI.getStays(category, dates || undefined),
+  userAPI.getTransportation(dates ? { checkIn: dates.checkIn, checkOut: dates.checkOut } : undefined),
+  userAPI.getSightseeing(dates || undefined)
 ]).then(([stays, transportation, sightseeing]) => ({
   stays: stays.data,
   transportation: transportation.data,
@@ -55,14 +58,14 @@ const SectionHeader = ({ title }) => (
   </div>
 );
 
-const Section = ({ title, items, type, empty }) => (
+const Section = ({ title, items, type, dates, empty }) => (
   <>
     <SectionHeader title={title} />
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
       {items.length === 0 ? (
-        <p className="col-span-full text-center py-12 text-gray-500 italic">{empty}</p>
+        <p className="col-span-full text-center py-12 text-gray-500 italic">{dates ? 'Nothing here is free on your dates.' : empty}</p>
       ) : (
-        items.map((item) => <ItemCard key={item._id} item={item} type={type} />)
+        items.map((item) => <ItemCard key={item._id} item={item} type={type} query={datesQuery(dates)} note={dates ? datedNote(type, item, dates) : null} />)
       )}
     </div>
   </>
@@ -72,7 +75,9 @@ const CategoryPage = () => {
   const { content, loading: contentLoading } = useContent();
   const { category } = useParams();
   const categoryInfo = CATEGORY_INFO[category];
-  const { data, loading, error } = useAsync(categoryInfo ? category : null, loadCategory);
+  const { trip } = useTrip();
+  const dates = knownDates(trip);
+  const { data, loading, error } = useAsync(categoryInfo ? [category, dates] : null, loadCategory);
   usePageMeta(categoryInfo ? `${categoryInfo.name} stays` : 'Stays', categoryInfo?.description);
 
   if (!categoryInfo) return <Navigate to="/customize" replace />;
@@ -170,9 +175,15 @@ const CategoryPage = () => {
           </div>
         ) : (
           <>
-            <Section title="Exclusive Stays" items={lists.stays} type="stay" empty="No stays available in this collection yet." />
-            <Section title="Premium Transportation" items={lists.transportation} type="transport" empty="No transportation options available in this collection yet." />
-            <Section title="Curated Experiences" items={lists.sightseeing} type="activity" empty="No curated experiences available in this collection yet." />
+            {dates && (
+              <p className="text-gray-600 -mb-8">
+                Free on {formatDateRange(dates.checkIn, dates.checkOut)} · {plural(dates.guests, 'guest')}.{' '}
+                <Link to="/stays" className="underline underline-offset-4 hover:text-black">Change dates</Link>
+              </p>
+            )}
+            <Section title="Exclusive Stays" items={lists.stays} type="stay" dates={dates} empty="No stays available in this collection yet." />
+            <Section title="Premium Transportation" items={lists.transportation} type="transport" dates={dates} empty="No transportation options available in this collection yet." />
+            <Section title="Curated Experiences" items={lists.sightseeing} type="activity" dates={dates} empty="No curated experiences available in this collection yet." />
           </>
         )}
       </div>

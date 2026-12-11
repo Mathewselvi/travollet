@@ -4,7 +4,8 @@ import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, P
 import Marquee from '../components/common/Marquee';
 import BentoGallery from '../components/home/BentoGallery';
 import TripSearchForm from '../components/TripSearchForm';
-import { useContent } from '../context/hooks';
+import { useContent, useTrip } from '../context/hooks';
+import { knownDates } from '../utils/guestDates';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
@@ -144,6 +145,7 @@ const StyleCard = ({ category, image, index, copy }) => (
 const HomePage = () => {
   usePageMeta('');
   const { content } = useContent();
+  const { trip } = useTrip();
   const hero = useHeroVideo(content.home_hero_video);
 
   // Sliding rows that can also be dragged: the service cards on phones and tablets, the three travel
@@ -202,7 +204,7 @@ const HomePage = () => {
               and more —<br className="hidden lg:block" />{' '}all in one place.
             </p>
             <div className="-mx-3 mt-8 md:mx-0 lg:mt-9">
-              <TripSearchForm idPrefix="home" />
+              <TripSearchForm idPrefix="home" initial={knownDates(trip) || {}} />
             </div>
           </div>
         </div>

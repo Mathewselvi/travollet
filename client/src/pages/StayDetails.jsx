@@ -18,47 +18,46 @@ import StayDatePicker from '../components/details/StayDatePicker';
 import { userAPI } from '../utils/api';
 import { greenButton } from '../utils/bookingStyles';
 import { whatsappLink } from '../utils/contact';
-import { formatDate, nightsBetween, plural, todayInput } from '../utils/format';
+import { formatDate, nightsBetween, plural } from '../utils/format';
 import { stayAmenities, stayHighlights, stayIntro } from '../utils/stayInfo';
 import { messageFrom, toast } from '../utils/toast';
-import { addToTripDraft, savedTripDates } from '../utils/tripDraft';
+import { datesQuery, usableDates } from '../utils/guestDates';
+import { addToTripDraft } from '../utils/tripDraft';
 import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
+import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
 
 const loadStay = (id) => userAPI.getStayDetails(id).then((r) => r.data);
 const loadRooms = ([id, checkIn, checkOut, guests]) => userAPI.getStayRooms(id, { checkIn, checkOut, guests }).then((r) => r.data);
 const loadQuote = (body) => userAPI.calculatePrice(body).then((r) => r.data);
-const MAX_NIGHTS = 30;
 const MAX_GUESTS = 50;
 
 // Whether the chosen room is free for the dates, in one line.
 const availabilityLine = (option, guests) => {
   if (!option) return null;
   if (!option.fits) return { ok: false, text: `Not enough rooms of this kind for ${guests} guests. Choose a bigger room.` };
-  if (!option.available) return { ok: false, text: 'Full for your dates. Try nearby dates in the calendar.' };
+  if (!option.available) return { ok: false, text: 'Full for your dates.' };
   const few = option.freeRooms - option.roomsNeeded <= 1;
   return { ok: true, text: `Available for your dates${few ? `: only ${plural(option.freeRooms, 'room')} left` : ''}` };
 };
 
 const StayPage = ({ id }) => {
-  const { trip, addStay, setTripDates } = useTrip();
+  const { trip, addStay } = useTrip();
   const { settings } = useSettings();
   const { data: stay, loading, error } = useAsync(id, loadStay);
-  const [dates, setDates] = useState(() => savedTripDates(trip));
+  const [dates, changeDates] = useGuestDates();
   const [roomPick, setRoomPick] = useState(null);
   const [mealPlan, setMealPlan] = useState('');
-  const [tab, setTab] = useState('check');
   const [choosingDates, setChoosingDates] = useState(false);
   const [gallery, setGallery] = useState(null);
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
   usePageMeta(stay?.name || 'Stay', stay?.description?.slice(0, 155));
 
-  const today = todayInput();
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 1));
   const nights = nightsBetween(dates.checkIn, dates.checkOut);
-  const datesReady = Boolean(dates.checkIn && dates.checkOut && dates.checkIn >= today && dates.checkOut > dates.checkIn && nights <= MAX_NIGHTS);
+  const datesReady = Boolean(usableDates(dates));
   const hasRoomTypes = Boolean(stay?.roomTypes?.length);
 
   // What is free for the dates, room type by room type, and the price for them.
@@ -67,6 +66,9 @@ const StayPage = ({ id }) => {
   const bestOption = options?.find((o) => o.available && o.fits) || options?.find((o) => o.fits);
   const roomTypeId = hasRoomTypes ? roomPick || bestOption?.roomTypeId || stay.roomTypes[0]._id : null;
   const option = options?.find((o) => String(o.roomTypeId ?? '') === String(roomTypeId ?? ''));
+  // The rooms to choose from: the ones free for the dates (all of them when none is).
+  const freeIds = (options || []).filter((o) => o.available && o.fits).map((o) => String(o.roomTypeId));
+  const freeRooms = (stay?.roomTypes || []).filter((r) => !freeIds.length || freeIds.includes(String(r._id)) || String(r._id) === String(roomTypeId));
 
   // The exact price, worked out by the server the same way as the request.
   const quoteBody = stay && datesReady && (!hasRoomTypes || options) ? {
@@ -102,51 +104,19 @@ const StayPage = ({ id }) => {
     if (top < 60 || top > window.innerHeight * 0.6) window.setTimeout(() => scrollToElement(cardRef.current, -90), 60);
   };
 
-  const dateProblem = () => {
-    const { checkIn, checkOut } = dates;
-    if (!checkIn || !checkOut) return 'Choose your check-in and check-out dates first.';
-    if (checkIn < today) return 'Please choose a check-in date from today onwards.';
-    if (checkOut <= checkIn) return 'Check-out must be after check-in.';
-    if (nights > MAX_NIGHTS) return `For stays longer than ${MAX_NIGHTS} nights, please message us for a custom quote.`;
-    return '';
-  };
-
   const applyDates = ({ checkIn, checkOut }) => {
-    setDates((prev) => ({ ...prev, checkIn, checkOut }));
+    changeDates({ checkIn, checkOut });
     setChoosingDates(false);
-    setTab('book');
     showCard();
   };
 
-  const checkAvailability = () => {
-    if (!datesReady) return setChoosingDates(true);
-    setTab('book');
-    return showCard();
-  };
+  const checkAvailability = () => (datesReady ? showCard() : setChoosingDates(true));
 
   const handleAddToTrip = () => {
-    const { checkIn, checkOut } = dates;
-    if (checkIn || checkOut) {
-      const problem = dateProblem();
-      if (problem) return toast.error(problem);
-    }
-    const chosen = checkIn ? { checkIn, checkOut, guests } : null;
     const picked = { ...stay, chosenRoomTypeId: roomTypeId || '', chosenMealPlan: mealPlan };
     addStay(picked);
-    if (chosen) setTripDates(chosen);
-    addToTripDraft({ stay: picked, dates: chosen || undefined });
+    addToTripDraft({ stay: picked });
     toast.success(`${stay.name} is in your trip.`, { action: { label: 'Plan trip', to: '/customize' } });
-    return undefined;
-  };
-
-  const startRequest = () => {
-    const problem = dateProblem();
-    if (problem) {
-      toast.error(problem);
-      setChoosingDates(true);
-      return;
-    }
-    setRequesting(true);
   };
 
   const chooseRoom = (roomId) => {
@@ -157,8 +127,6 @@ const StayPage = ({ id }) => {
   const card = (
     <StayBookingCard
       cardRef={cardRef}
-      tab={tab}
-      onTab={setTab}
       stay={stay}
       dates={dates}
       guests={guests}
@@ -166,9 +134,8 @@ const StayPage = ({ id }) => {
       nights={nights}
       datesReady={datesReady}
       onOpenPicker={() => setChoosingDates(true)}
-      onGuests={(value) => setDates((prev) => ({ ...prev, guests: value }))}
-      onCheck={checkAvailability}
-      hasRoomTypes={hasRoomTypes}
+      onGuests={(value) => changeDates({ guests: value })}
+      rooms={freeRooms}
       roomTypeId={roomTypeId}
       onRoom={setRoomPick}
       mealPlan={mealPlan}
@@ -178,9 +145,10 @@ const StayPage = ({ id }) => {
       quoteError={quoteError}
       availability={availability}
       askSimilar={askSimilar}
+      othersLink={`/stays${datesQuery({ ...dates, guests })}`}
       inTrip={trip.stay?._id === stay._id}
       onAddToTrip={handleAddToTrip}
-      onRequest={startRequest}
+      onRequest={() => setRequesting(true)}
       holdHours={settings.requestHoldHours || 48}
     />
   );

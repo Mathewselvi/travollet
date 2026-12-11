@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import { TripContext } from './contexts';
 
-// The "trip" a visitor builds while browsing (a stay, a vehicle, experiences, and the dates
-// entered on a stay's page). It is kept in the browser and pre-fills the Plan Your Trip page.
+// The "trip" a visitor builds while browsing (a stay, a vehicle, experiences). It is kept in the
+// browser and pre-fills the Plan Your Trip page. Trips saved before December 2026 may hold dates.
 const EMPTY = { stay: null, transportation: null, sightseeing: [], dates: null };
 const STORAGE_KEY = 'tripCart';
 
@@ -27,8 +27,6 @@ const reducer = (state, action) => {
       return { ...state, sightseeing: [...state.sightseeing, action.payload] };
     case 'REMOVE_ACTIVITY':
       return { ...state, sightseeing: state.sightseeing.filter((item) => item._id !== action.payload) };
-    case 'SET_DATES':
-      return { ...state, dates: action.payload };
     case 'CLEAR_TRIP':
       return EMPTY;
     default:
@@ -51,14 +49,13 @@ export const TripProvider = ({ children }) => {
   const addTransportation = useCallback((transport) => dispatch({ type: 'ADD_TRANSPORT', payload: transport }), []);
   const addActivity = useCallback((activity) => dispatch({ type: 'ADD_ACTIVITY', payload: activity }), []);
   const removeActivity = useCallback((id) => dispatch({ type: 'REMOVE_ACTIVITY', payload: id }), []);
-  const setTripDates = useCallback((dates) => dispatch({ type: 'SET_DATES', payload: dates }), []);
   const clearTrip = useCallback(() => dispatch({ type: 'CLEAR_TRIP' }), []);
 
   const itemCount = (trip.stay ? 1 : 0) + (trip.transportation ? 1 : 0) + trip.sightseeing.length;
 
   const value = useMemo(() => ({
-    trip, itemCount, addStay, addTransportation, addActivity, removeActivity, setTripDates, clearTrip
-  }), [trip, itemCount, addStay, addTransportation, addActivity, removeActivity, setTripDates, clearTrip]);
+    trip, itemCount, addStay, addTransportation, addActivity, removeActivity, clearTrip
+  }), [trip, itemCount, addStay, addTransportation, addActivity, removeActivity, clearTrip]);
 
   return <TripContext.Provider value={value}>{children}</TripContext.Provider>;
 };

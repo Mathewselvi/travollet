@@ -1,4 +1,6 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, Navigate, useLocation, useNavigationType, useSearchParams } from 'react-router-dom';
+import { useTrip } from '../context/hooks';
 import PageHero from './ui/PageHero';
 import ItemCard from './ItemCard';
 import CatalogGrid from './CatalogGrid';
@@ -6,34 +8,27 @@ import DateBar from './DateBar';
 import SkeletonLoader from './common/SkeletonLoader';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
-import { formatDate, nightsBetween, plural, todayInput } from '../utils/format';
+import { formatDate, nightsBetween, plural } from '../utils/format';
+import { datesInAddress, datesQuery, forgetDates, knownDates, rememberDates, sameDates } from '../utils/guestDates';
 
-const MAX_NIGHTS = 30;
-const MAX_GUESTS = 20;
-
-// Dates in the address (?checkIn=…&checkOut=…&guests=…), so a list with prices can be shared.
-const datesFrom = (params) => {
-  const checkIn = params.get('checkIn') || '';
-  const checkOut = params.get('checkOut') || '';
-  const guests = Math.min(MAX_GUESTS, Math.max(1, Math.floor(Number(params.get('guests'))) || 2));
-  const nights = nightsBetween(checkIn, checkOut);
-  return checkIn && checkOut && checkIn >= todayInput() && nights >= 1 && nights <= MAX_NIGHTS
-    ? { checkIn, checkOut, guests }
-    : null;
-};
-
-// The Stays, Experiences and Bikes & Vehicles pages: photo banner, a card that overlaps it,
-// then every item as a card. With `browse` the card takes the dates
-// right here, and the list gets filters, sorting, saved items and the price for those dates;
-// `load(key)` gets 'all' or { checkIn, checkOut, guests }. Without it the card links to the
-// search page.
-const ListingPage = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load, type, loadError, emptyTitle, emptyText = 'Tell us what you need and we\'ll arrange it.', browse = false, dateLabels = {} }) => {
+// Photo banner, a card that overlaps it, then every item as a card. With `browse` the card takes
+// the dates right here: then only what is free for them is listed, with the price, filters,
+// sorting and saved items. `load(key)` gets 'all' or { checkIn, checkOut, guests }. Without it
+// the card links to the search page.
+const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load, type, loadError, emptyTitle, emptyText = 'Tell us what you need and we\'ll arrange it.', browse = false, dateLabels = {} }) => {
   usePageMeta(...meta);
   const [params, setParams] = useSearchParams();
-  const dates = browse ? datesFrom(params) : null;
+  const dates = browse ? datesInAddress(params) : null;
   const { data: items, loading, error } = useAsync(dates || 'all', load);
   const search = (next) => setParams({ checkIn: next.checkIn, checkOut: next.checkOut, guests: String(next.guests) }, { replace: true });
-  const clear = () => setParams({}, { replace: true });
+  const clear = () => {
+    forgetDates();
+    setParams({}, { replace: true });
+  };
+  const { checkIn, checkOut, guests } = dates || {};
+  useEffect(() => {
+    rememberDates({ checkIn, checkOut, guests });
+  }, [checkIn, checkOut, guests]);
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
@@ -43,8 +38,8 @@ const ListingPage = ({ meta, imageKey, fallback, title, subtitle, cta, heading, 
         {browse ? (
           <div className="bg-white rounded-2xl shadow-xl p-6 sm:p-8 mb-12 border border-gray-100">
             <div className="mb-6">
-              <h2 className="text-2xl font-serif font-bold mb-2 text-black">{cta.title}</h2>
-              <p className="text-gray-600">{cta.text}</p>
+              <h2 className="text-2xl font-serif font-bold mb-2 text-black">{dates ? 'Your Dates' : cta.title}</h2>
+              <p className="text-gray-600">{dates ? 'Only what is free on these dates is shown below.' : cta.text}</p>
             </div>
             <DateBar
               key={dates ? `${dates.checkIn}|${dates.checkOut}|${dates.guests}` : 'none'}
@@ -81,9 +76,9 @@ const ListingPage = ({ meta, imageKey, fallback, title, subtitle, cta, heading, 
           <h2 className="text-3xl font-serif font-bold text-black">{heading}</h2>
           <div className="h-px bg-gray-200 flex-grow"></div>
         </div>
-        {dates && (
+        {dates && items?.length > 0 && (
           <p className="text-gray-600 -mt-4 mb-6">
-            Prices for {formatDate(dates.checkIn, { weekday: 'short', year: undefined })} – {formatDate(dates.checkOut, { weekday: 'short', year: undefined })}
+            Free on {formatDate(dates.checkIn, { weekday: 'short', year: undefined })} – {formatDate(dates.checkOut, { weekday: 'short', year: undefined })}
             {' · '}{plural(nightsBetween(dates.checkIn, dates.checkOut), type === 'stay' ? 'night' : 'day')} · {plural(dates.guests, type === 'transport' ? 'traveller' : 'guest')}
           </p>
         )}
@@ -129,6 +124,19 @@ const ListingPage = ({ meta, imageKey, fallback, title, subtitle, cta, heading, 
       </div>
     </div>
   );
+};
+
+// The Stays, Experiences and Bikes & Vehicles pages. They open with the dates the visitor
+// already chose on another page; a visitor coming back after changing them sees the new ones.
+const ListingPage = (props) => {
+  const { trip } = useTrip();
+  const [params] = useSearchParams();
+  const { key } = useLocation();
+  const back = useNavigationType() === 'POP' && key !== 'default';
+  const inAddress = datesInAddress(params);
+  const known = props.browse ? knownDates(trip) : null;
+  if (known && (!inAddress || (back && !sameDates(inAddress, known)))) return <Navigate to={datesQuery(known)} replace />;
+  return <Listing {...props} />;
 };
 
 export default ListingPage;

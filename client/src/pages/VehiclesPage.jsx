@@ -1,9 +1,9 @@
 import ListingPage from '../components/ListingPage';
 import { userAPI } from '../utils/api';
 
-// 'all', or the dates: then every vehicle comes back with the price and how many are free for
-// them (the ones all out included, so the page can offer something similar).
-const loadVehicles = (key) => userAPI.getTransportation(key === 'all' ? undefined : { checkIn: key.checkIn, checkOut: key.checkOut, includeFull: 1 }).then((r) => r.data);
+// 'all', or the dates: then only the vehicles free for them come back, with the price and how
+// many are left.
+const loadVehicles = (key) => userAPI.getTransportation(key === 'all' ? undefined : { checkIn: key.checkIn, checkOut: key.checkOut }).then((r) => r.data);
 const DATE_LABELS = { from: 'Pickup', to: 'Return', guests: 'Travellers' };
 
 // Every bike, scooty and cab, from the Bike Rentals card on the home page.

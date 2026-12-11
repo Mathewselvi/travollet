@@ -1,9 +1,8 @@
 import ListingPage from '../components/ListingPage';
 import { userAPI } from '../utils/api';
 
-// 'all', or the dates: then every stay comes back with the price and free rooms for them (full
-// ones included, so the page can offer something similar instead of hiding them).
-const loadStays = (key) => userAPI.getStays('all', key === 'all' ? undefined : { ...key, includeFull: 1 }).then((r) => r.data);
+// 'all', or the dates: then only the stays with rooms free for them come back, with the price.
+const loadStays = (key) => userAPI.getStays('all', key === 'all' ? undefined : key).then((r) => r.data);
 
 // Every stay, from the "Stays" link in the menu and the Stays card on the home page.
 const StaysPage = () => (

@@ -60,12 +60,13 @@ router.get('/', async (req, res) => {
 });
 
 
-// Body: { imageUrl } — the admin's browser has already uploaded the file to Cloudinary.
+// Body: { imageUrl } — the admin's browser has already put the file or the pasted link's picture
+// in Cloudinary.
 router.put('/:key', adminAuth, async (req, res) => {
     const imageUrl = typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const video = VIDEOS.find((item) => item.key === req.params.key);
     if (video ? !CLOUDINARY_VIDEO.test(imageUrl) : !isImageUrl(imageUrl)) {
-        return res.status(400).json({ message: video ? 'Please upload a video first.' : 'Please upload an image first.' });
+        return res.status(400).json({ message: video ? 'Please upload a video first.' : 'Please upload an image or paste an image URL first.' });
     }
 
     let content = await SiteContent.findOne({ key: req.params.key });

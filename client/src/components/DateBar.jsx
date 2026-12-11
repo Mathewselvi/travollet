@@ -39,7 +39,7 @@ const DateBar = ({ idPrefix, checkIn = '', checkOut = '', guests = 2, onSearch, 
         <div className="min-w-0 col-span-2 md:col-span-1">
           <label htmlFor={`${idPrefix}-guests`} className={labelClass}>{guestsLabel}</label>
           <select id={`${idPrefix}-guests`} value={form.guests} onChange={(e) => set({ guests: e.target.value })} className={fieldClass}>
-            {Array.from({ length: 20 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
+            {Array.from({ length: Math.max(20, guests) }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </div>
         <button type="submit" className="btn-unified col-span-2 md:col-span-1 whitespace-nowrap text-center">

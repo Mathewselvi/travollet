@@ -30,11 +30,11 @@ const Line = ({ icon, children }) => (
 // Card for a stay, vehicle or experience (the original category-page card), linking to its page.
 // Each gets a heart to save it; stays and experiences also their guest rating, and a line when
 // our team has been there. On the search results and list pages with dates it also shows a line
-// about the chosen dates (`note`) and a Request button (`action`) beside the details link;
-// `full` greys the photo when nothing is free on those dates.
-const ItemCard = ({ item, type, note, action, full = false }) => {
+// about the chosen dates (`note`) and a Request button (`action`) beside the details link, and
+// passes the dates on in that link (`query`), so the item's page does not ask for them again.
+const ItemCard = ({ item, type, note, action, query = '' }) => {
   const kind = type === 'sightseeing' ? 'activity' : type;
-  const path = { stay: '/stays', transport: '/transport', activity: '/activity' }[kind];
+  const link = `${{ stay: '/stays', transport: '/transport', activity: '/activity' }[kind]}/${item._id}${query}`;
   const price = {
     stay: `${(item.roomTypes || []).length > 1 ? 'From ' : ''}${formatMoney(item.pricePerNight)} / night`,
     transport: `${formatMoney(item.pricePerDay)} / day`,
@@ -49,7 +49,7 @@ const ItemCard = ({ item, type, note, action, full = false }) => {
   return (
     <div className="group bg-white rounded-xl overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 border border-gray-100">
       <div className="relative">
-        <Link to={`${path}/${item._id}`} className="block h-56 overflow-hidden relative" tabIndex={-1} aria-hidden="true">
+        <Link to={link} className="block h-56 overflow-hidden relative" tabIndex={-1} aria-hidden="true">
           {hasImage ? (
             <img
               src={firstImage(item, 700)}
@@ -57,7 +57,7 @@ const ItemCard = ({ item, type, note, action, full = false }) => {
               loading="lazy"
               decoding="async"
               onError={handleImageError}
-              className={`w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-700 ${full ? 'grayscale opacity-70' : ''}`}
+              className="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-700"
             />
           ) : (
             <div className="w-full h-full bg-gray-200 flex items-center justify-center text-gray-400">
@@ -67,11 +67,6 @@ const ItemCard = ({ item, type, note, action, full = false }) => {
           <div className="absolute top-4 right-4 bg-white/95 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider shadow-sm text-black">
             {price}
           </div>
-          {full && (
-            <div className="absolute inset-x-0 bottom-0 bg-black/75 text-white text-xs font-bold uppercase tracking-wider text-center py-2">
-              Full for your dates
-            </div>
-          )}
         </Link>
         <SaveButton type={kind} item={item} light className="absolute top-3 left-3" />
       </div>
@@ -104,14 +99,14 @@ const ItemCard = ({ item, type, note, action, full = false }) => {
             </>
           )}
           {checked && <Line icon={<CheckIcon />}>Checked by our team</Line>}
-          {note && <p className={full ? 'text-red-600 font-medium' : 'text-black font-medium'}>{note}</p>}
+          {note && <p className="text-black font-medium">{note}</p>}
         </div>
 
         {action ? (
           <div className="grid grid-cols-2 gap-3">
             {action}
             <Link
-              to={`${path}/${item._id}`}
+              to={link}
               className="block w-full text-center py-3 border border-gray-200 rounded-lg text-sm font-medium uppercase tracking-wider text-black hover:bg-black hover:text-white transition-all duration-300"
             >
               Details<span className="sr-only">: {item.name}</span>
@@ -119,7 +114,7 @@ const ItemCard = ({ item, type, note, action, full = false }) => {
           </div>
         ) : (
           <Link
-            to={`${path}/${item._id}`}
+            to={link}
             className="block w-full text-center py-3 border border-gray-200 rounded-lg text-sm font-medium uppercase tracking-wider text-black hover:bg-black hover:text-white transition-all duration-300"
           >
             View Details<span className="sr-only">: {item.name}</span>

@@ -8,7 +8,8 @@ const router = express.Router();
 
 const isImageUrl = (url) => typeof url === 'string' && /^https:\/\/\S+$/i.test(url.trim());
 
-// The admin's browser uploads the files to Cloudinary first, then sends us the results:
+// The admin's browser puts the files (or pasted image links) in Cloudinary first, then sends us
+// the results:
 // { images: [{ imageUrl, publicId }], caption }.
 router.post('/', adminAuth, async (req, res) => {
     const images = Array.isArray(req.body.images) ? req.body.images.slice(0, 30) : [];

@@ -3,7 +3,7 @@ import {
   Tent, Trees, Users, UtensilsCrossed, Waves, Zap
 } from 'lucide-react';
 import { userAPI } from './api';
-import { formatMoney, plural } from './format';
+import { formatMoney, monthOf, plural, shiftMonth } from './format';
 import { cleanList, splitIntro } from './itemText';
 
 // What the sightseeing page says at a glance, all from what the team filled in.
@@ -51,6 +51,14 @@ export const activityPrice = (activity, isPrivate) => (isPrivate && typeof activ
 
 // A month of places left: { days: [{ date, available, left, closed, slots }] }.
 export const loadActivityMonth = ([id, month, guests, isPrivate]) => userAPI.getSightseeingCalendar(id, { month, guests, private: isPrivate ? 1 : undefined }).then((r) => r.data);
+
+// Every day of a trip, first to last, with its places left.
+export const loadActivityDays = ([id, from, to, guests, isPrivate]) => {
+  const months = [];
+  for (let month = monthOf(from); month <= monthOf(to); month = shiftMonth(month, 1)) months.push(month);
+  return Promise.all(months.map((month) => loadActivityMonth([id, month, guests, isPrivate])))
+    .then((parts) => parts.flatMap((part) => part.days).filter((day) => day.date >= from && day.date <= to));
+};
 
 // Whether a day (from that month) has room at the start time, in one line.
 export const activityAvailability = (entry, time, guests, isPrivate) => {

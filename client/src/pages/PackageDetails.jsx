@@ -1,8 +1,9 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { useSettings } from '../context/hooks';
+import { useSettings, useTrip } from '../context/hooks';
 import PageLoader from '../components/ui/PageLoader';
 import { tourPackageAPI } from '../utils/api';
 import { formatMoney, vehicleTypeLabel } from '../utils/format';
+import { knownDates } from '../utils/guestDates';
 import { firstImage, handleImageError, optimizedImage } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -19,6 +20,7 @@ const PackageDetails = () => {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const { settings } = useSettings();
+  const { trip } = useTrip();
   const { data: pkg, loading, error } = useAsync(id, loadPackage);
   usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155));
 
@@ -34,9 +36,13 @@ const PackageDetails = () => {
   }
 
   const itinerary = [...(pkg.itinerary || [])].sort((a, b) => (a.day || 0) - (b.day || 0));
-  // Coming from a search: the next step starts with the same date and travellers.
+  // The next step starts with the date and travellers they already chose.
+  const known = searchParams.get('checkIn') ? null : knownDates(trip);
   const carried = new URLSearchParams();
-  ['checkIn', 'guests'].forEach((key) => searchParams.get(key) && carried.set(key, searchParams.get(key)));
+  ['checkIn', 'guests'].forEach((key) => {
+    const value = searchParams.get(key) || known?.[key];
+    if (value) carried.set(key, value);
+  });
   const bookQuery = carried.toString() ? `?${carried}` : '';
 
   return (

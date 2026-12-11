@@ -1,12 +1,14 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import PageHero from '../components/ui/PageHero';
 import ItemCard from '../components/ItemCard';
 import RequestItemDialog from '../components/RequestItemDialog';
 import TripSearchForm from '../components/TripSearchForm';
 import SkeletonLoader from '../components/common/SkeletonLoader';
+import { useTrip } from '../context/hooks';
 import { tourPackageAPI, userAPI } from '../utils/api';
 import { activityTotal, addDaysInput, formatDate, formatMoney, nightsBetween, plural, todayInput } from '../utils/format';
+import { knownDates, rememberDates } from '../utils/guestDates';
 import { firstImage, handleImageError } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -144,6 +146,11 @@ const SearchPage = () => {
 
   usePageMeta('Your Munnar trip', 'Packages, stays, experiences and vehicles available for your dates in Munnar.');
   const { data, loading, error } = useAsync(valid ? [checkIn, checkOut, String(guests)] : null, loadResults);
+  const { trip } = useTrip();
+  // The stays, bikes and experiences pages open with these dates from now on.
+  useEffect(() => {
+    if (valid) rememberDates({ checkIn, checkOut, guests });
+  }, [valid, checkIn, checkOut, guests]);
   const [tab, setTab] = useState('stays');
   const [requesting, setRequesting] = useState(null);
   const closeRequest = useCallback(() => setRequesting(null), []);
@@ -190,7 +197,7 @@ const SearchPage = () => {
       <div className="max-w-7xl mx-auto px-4 md:px-6 -mt-20 relative z-10">
         <div className="bg-white rounded-2xl shadow-xl p-6 md:p-8 mb-12 border border-gray-100">
           <h2 className="text-2xl font-serif font-bold mb-6 text-black">{valid ? 'Change Your Search' : 'Plan Your Trip'}</h2>
-          <TripSearchForm key={query} variant="card" idPrefix="results" initial={valid ? { checkIn, checkOut, guests } : {}} />
+          <TripSearchForm key={query} variant="card" idPrefix="results" initial={valid ? { checkIn, checkOut, guests } : knownDates(trip) || {}} />
         </div>
 
         {valid && (
@@ -254,6 +261,7 @@ const SearchPage = () => {
                         key={item._id}
                         item={item}
                         type={current.type}
+                        query={`?${query}`}
                         note={noteFor(current.type, item)}
                         action={requestButton(() => setRequesting({ type: current.type, item }), item.name)}
                       />

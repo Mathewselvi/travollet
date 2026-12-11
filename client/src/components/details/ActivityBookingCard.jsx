@@ -1,21 +1,32 @@
 import { Link } from 'react-router-dom';
-import { Check, Clock, PlaneTakeoff, Search, Users } from 'lucide-react';
-import { Availability, DateField, Or, Safe, SelectField } from './BookingFields';
+import { CalendarDays, Check, Clock, PlaneTakeoff, Search, Users } from 'lucide-react';
+import { Availability, Chosen, DateField, Or, Safe, SelectField } from './BookingFields';
 import QuoteBox from './QuoteBox';
 import { activityPrice } from '../../utils/activityInfo';
 import { cardBox, greenButton, outlineButton, textLink } from '../../utils/bookingStyles';
-import { plural, slotText } from '../../utils/format';
+import { formatDate, formatDateRange, plural, slotText } from '../../utils/format';
 
 // The booking card of an experience: the day (from the pop-up calendar), the group, the start
 // time and shared or private; then what is free, the exact price and "Request to Book".
-// Nothing is paid online.
+// Visitors whose dates we know (`tripDates`) are not asked again: they pick one of the days of
+// their trip with places left (`openDays`). Nothing is paid online.
 const ActivityBookingCard = ({
-  cardRef, activity, date, time, dayEntry, guests, guestOptions, canChoosePrivate, isPrivate,
-  onOpenPicker, onTime, onGuests, onPrivate, availability, askSimilar, quote, quoteLoading, quoteError,
+  cardRef, activity, datesReady, tripDates, openDays, date, time, dayEntry, guests, guestOptions, canChoosePrivate, isPrivate,
+  onOpenPicker, onDay, onTime, onGuests, onPrivate, availability, askSimilar, othersLink, quote, quoteLoading, quoteError,
   inTrip, onAddToTrip, onRemove, onRequest, holdHours
 }) => {
   const price = activityPrice(activity, isPrivate);
   const slots = date ? dayEntry?.slots || activity.slots || [] : [];
+  const inTripDates = tripDates && (!date || (date >= tripDates.checkIn && date <= tripDates.checkOut));
+  const days = inTripDates && date && !openDays.includes(date) ? [...openDays, date].sort() : openDays;
+  const fields = (
+    <>
+      <DateField id="activity-day" label="Day" value={date} onClick={onOpenPicker} />
+      <SelectField id="activity-guests" label="Travellers" icon={Users} half value={guests} onChange={(e) => onGuests(Number(e.target.value))}>
+        {guestOptions.map((n) => <option key={n} value={n}>{plural(n, 'person', 'people')}</option>)}
+      </SelectField>
+    </>
+  );
   const bigGroup = isPrivate && activity.privateGroupSize && guests > activity.privateGroupSize;
 
   return (
@@ -45,12 +56,25 @@ const ActivityBookingCard = ({
           <p className="text-gray-500"><strong className="text-2xl font-bold text-black">{price.amount}</strong> {price.unit}</p>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <DateField id="activity-day" label="Day" value={date} onClick={onOpenPicker} />
-          <SelectField id="activity-guests" label="Travellers" icon={Users} half value={guests} onChange={(e) => onGuests(Number(e.target.value))}>
-            {guestOptions.map((n) => <option key={n} value={n}>{plural(n, 'person', 'people')}</option>)}
-          </SelectField>
-        </div>
+        {datesReady ? (
+          <>
+            <Chosen
+              key={date}
+              title={inTripDates ? formatDateRange(tripDates.checkIn, tripDates.checkOut) : formatDate(date, { weekday: 'short' })}
+              detail={plural(guests, 'person', 'people')}
+              label="Change day or travellers"
+            >
+              {fields}
+            </Chosen>
+            {inTripDates && days.length > 0 && (
+              <SelectField id="activity-trip-day" label="Your day" icon={CalendarDays} value={date} onChange={(e) => onDay(e.target.value)}>
+                {days.map((day) => <option key={day} value={day}>{formatDate(day, { weekday: 'long', year: undefined })}</option>)}
+              </SelectField>
+            )}
+          </>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">{fields}</div>
+        )}
         {slots.length > 0 && (
           <SelectField id="activity-time" label="Start time" icon={Clock} value={time} onChange={(e) => onTime(e.target.value)}>
             {slots.map((slot) => <option key={slot.time} value={slot.time} disabled={slot.available === false}>{slotText(slot)}{slot.available === false ? ' (full)' : ''}</option>)}
@@ -58,7 +82,7 @@ const ActivityBookingCard = ({
         )}
         {bigGroup && <p className="text-sm text-gray-500">One private trip takes {activity.privateGroupSize} people, so your group gets {Math.ceil(guests / activity.privateGroupSize)}.</p>}
 
-        {!date ? (
+        {!datesReady ? (
           <>
             <button type="button" onClick={onOpenPicker} className={greenButton}>
               <Search className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" /> Check Availability
@@ -77,22 +101,22 @@ const ActivityBookingCard = ({
         ) : (
           <>
             {availability && <Availability state={availability} askLink={askSimilar} />}
+            {availability?.ok === false && othersLink && (
+              <p className="text-sm"><Link to={othersLink} className={textLink}>See what else is open on your dates</Link></p>
+            )}
             {!quote && !quoteError && availability?.ok !== false
               ? <p className="animate-pulse text-sm text-gray-500" aria-live="polite">Working out your price…</p>
               : <QuoteBox quote={quote} loading={quoteLoading} error={quoteError} kind="activity" guests={guests} className="" />}
-            <button type="button" onClick={onRequest} disabled={availability?.ok === false} className={greenButton}>
+            <button type="button" onClick={onRequest} disabled={!date || availability?.ok === false} className={greenButton}>
               Request to Book
             </button>
           </>
         )}
 
         <Safe>Nothing is paid online. We confirm within {holdHours} hours.</Safe>
-        {date && !inTrip && (
-          <p className="text-center text-sm"><button type="button" onClick={onAddToTrip} className={textLink}>Or add it to your trip</button></p>
-        )}
         {inTrip && (
           <p className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-center text-sm">
-            {date && <Link to="/customize" className={textLink}>In your trip: continue</Link>}
+            {datesReady && <Link to="/customize" className={textLink}>In your trip: continue</Link>}
             <button type="button" onClick={onRemove} className="text-gray-500 underline underline-offset-4 hover:text-black">Remove from trip</button>
           </p>
         )}

@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { useContent } from '../../context/hooks';
+import ImageLinkField from './ImageLinkField';
 import PageLoader from '../ui/PageLoader';
 import { contentAPI } from '../../utils/api';
 import { uploadImages, uploadVideo } from '../../utils/upload';
@@ -22,9 +23,21 @@ const rank = (key) => {
   return index === -1 ? KEY_ORDER.length : index;
 };
 
+const BUTTON = 'px-4 py-2 bg-gray-200 text-gray-700 text-xs font-bold uppercase tracking-wider rounded hover:bg-gray-300 transition-colors';
+const FILE_BUTTON = `inline-block cursor-pointer ${BUTTON} peer-focus-visible:ring-2 peer-focus-visible:ring-black`;
+
+// One picture of the website, changed by uploading a photo or pasting an image URL.
 const Slot = ({ item, onSaved }) => {
   const inputId = useId();
   const [busy, setBusy] = useState(false);
+  const [linking, setLinking] = useState(false);
+
+  const save = async (imageUrl) => {
+    await contentAPI.updateContent(item.key, imageUrl);
+    toast.success(`${item.label} updated`);
+    setLinking(false);
+    onSaved();
+  };
 
   const change = async (event) => {
     const file = event.target.files?.[0];
@@ -33,9 +46,7 @@ const Slot = ({ item, onSaved }) => {
     setBusy(true);
     try {
       const [uploaded] = await uploadImages([file]);
-      await contentAPI.updateContent(item.key, uploaded.imageUrl);
-      toast.success(`${item.label} updated`);
-      onSaved();
+      await save(uploaded.imageUrl);
     } catch (error) {
       toast.error(error);
     } finally {
@@ -45,21 +56,30 @@ const Slot = ({ item, onSaved }) => {
 
   return (
     <div className="bg-gray-50 p-4 rounded-xl border border-gray-100">
-      <div className="relative aspect-video bg-gray-200 rounded-lg overflow-hidden mb-4 group">
+      <div className="relative aspect-video bg-gray-200 rounded-lg overflow-hidden mb-4">
         {item.imageUrl ? (
           <img src={optimizedImage(item.imageUrl, 700)} alt="" className="w-full h-full object-cover" onError={handleImageError} />
         ) : (
           <div className="w-full h-full grid place-items-center text-xs font-bold uppercase tracking-wider text-gray-400">No image yet</div>
         )}
-        <div className={`absolute inset-0 bg-black/50 flex items-center justify-center transition-opacity ${busy ? 'opacity-100' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100'}`}>
-          <input id={inputId} type="file" accept="image/jpeg,image/png,image/webp" className="peer sr-only" onChange={change} disabled={busy} />
-          <label htmlFor={inputId} className="cursor-pointer bg-white text-black px-4 py-2 rounded-lg font-medium hover:bg-gold transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-gold">
-            {busy ? 'Uploading...' : 'Change Image'}<span className="sr-only">: {item.label}</span>
-          </label>
-        </div>
+        {busy && <div className="absolute inset-0 bg-black/50 grid place-items-center text-sm font-bold text-white" role="status">Uploading...</div>}
       </div>
       <h3 className="font-bold text-black">{item.label}</h3>
       {item.description && <p className="text-xs text-gray-500 mt-1">{item.description}</p>}
+      <div className="flex flex-wrap items-center gap-2 mt-3">
+        <input id={inputId} type="file" accept="image/jpeg,image/png,image/webp" className="peer sr-only" onChange={change} disabled={busy} />
+        <label htmlFor={inputId} className={`${FILE_BUTTON} ${busy ? 'opacity-50 pointer-events-none' : ''}`}>
+          Upload Image<span className="sr-only">: {item.label}</span>
+        </label>
+        <button type="button" onClick={() => setLinking(!linking)} aria-expanded={linking} disabled={busy} className={`${BUTTON} disabled:opacity-50`}>
+          Image URL<span className="sr-only">: {item.label}</span>
+        </button>
+      </div>
+      {linking && (
+        <div className="mt-3">
+          <ImageLinkField label="Paste the image URL" labelClass="block text-xs text-gray-500 mb-1" action="Use" disabled={busy} onImages={([image]) => save(image.imageUrl)} />
+        </div>
+      )}
     </div>
   );
 };
@@ -119,7 +139,7 @@ const VideoSlot = ({ item, onSaved }) => {
   const label = progress !== null ? `Uploading ${Math.round(progress * 100)}%` : url ? 'Change Video' : 'Upload Video';
   return (
     <div className="bg-gray-50 p-4 rounded-xl border border-gray-100">
-      <div className="relative aspect-video bg-gray-200 rounded-lg overflow-hidden mb-4 group">
+      <div className="relative aspect-video bg-gray-200 rounded-lg overflow-hidden mb-4">
         {url && !attempt.waiting ? (
           <video
             key={`${url}#${attempt.count}`}
@@ -138,12 +158,6 @@ const VideoSlot = ({ item, onSaved }) => {
             {!url ? 'No video: the banner photo is shown' : attempt.count < MAX_TRIES ? 'Preparing the video. This preview starts by itself.' : 'Still not ready. Refresh this page later or upload the video again.'}
           </div>
         )}
-        <div className={`absolute inset-0 bg-black/50 flex items-center justify-center transition-opacity ${busy ? 'opacity-100' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100'}`}>
-          <input id={inputId} type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v" className="peer sr-only" onChange={change} disabled={busy} />
-          <label htmlFor={inputId} className="cursor-pointer bg-white text-black px-4 py-2 rounded-lg font-medium hover:bg-gold transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-gold">
-            {label}<span className="sr-only">: Home page video</span>
-          </label>
-        </div>
         {progress !== null && (
           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/30" role="progressbar" aria-label="Video upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
             <div className="h-full bg-gold transition-[width]" style={{ width: `${progress * 100}%` }} />
@@ -155,11 +169,19 @@ const VideoSlot = ({ item, onSaved }) => {
         Plays over the main banner photo, muted and on a loop. MP4, MOV or WEBM up to 100 MB; a short clip
         (10 to 30 seconds) loads fastest. Visitors who prefer less motion or save mobile data see the photo.
       </p>
-      {url && (
-        <button type="button" onClick={remove} disabled={busy} className="mt-3 text-xs font-bold uppercase tracking-wider text-red-600 hover:text-red-800 disabled:opacity-50">
-          {removing ? 'Removing...' : 'Remove Video'}
-        </button>
-      )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3">
+        <span>
+          <input id={inputId} type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v" className="peer sr-only" onChange={change} disabled={busy} />
+          <label htmlFor={inputId} className={`${FILE_BUTTON} ${busy ? 'opacity-50 pointer-events-none' : ''}`}>
+            {label}<span className="sr-only">: Home page video</span>
+          </label>
+        </span>
+        {url && (
+          <button type="button" onClick={remove} disabled={busy} className="text-xs font-bold uppercase tracking-wider text-red-600 hover:text-red-800 disabled:opacity-50">
+            {removing ? 'Removing...' : 'Remove Video'}
+          </button>
+        )}
+      </div>
     </div>
   );
 };
@@ -206,7 +228,7 @@ const AdminSiteContent = () => {
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 mb-8">
           <div>
             <h1 className="text-2xl font-bold font-serif mb-6 text-black">Site Content Management</h1>
-            <p className="text-gray-500">Update static images across the website. Hover over a photo and choose Change Image. The home page banner can also play a video.</p>
+            <p className="text-gray-500">Change the photos across the website: upload one, or paste an image URL. The home page banner can also play a video.</p>
           </div>
           <button
             type="button"

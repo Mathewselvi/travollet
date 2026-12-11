@@ -15,27 +15,28 @@ import VehicleDatePicker from '../components/details/VehicleDatePicker';
 import { userAPI } from '../utils/api';
 import { greenButton } from '../utils/bookingStyles';
 import { whatsappLink } from '../utils/contact';
-import { formatDate, nightsBetween, todayInput } from '../utils/format';
+import { formatDate } from '../utils/format';
 import { messageFrom, toast } from '../utils/toast';
-import { addToTripDraft, savedTripDates } from '../utils/tripDraft';
+import { datesQuery, usableDates } from '../utils/guestDates';
+import { addToTripDraft } from '../utils/tripDraft';
 import { isCab, vehicleAvailability, vehicleFacts, vehicleFeatures, vehicleIntro, vehicleWord } from '../utils/vehicleInfo';
 import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
+import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
 
 const loadVehicle = (id) => userAPI.getTransportationDetails(id).then((r) => r.data);
 // The vehicle with how many are free for the dates.
 const loadFree = ([id, checkIn, checkOut]) => userAPI.getTransportationDetails(id, { checkIn, checkOut }).then((r) => ({ id, checkIn, checkOut, free: r.data.freeCount }));
 const loadQuote = (body) => userAPI.calculatePrice(body).then((r) => r.data);
-const MAX_DAYS = 30;
 const MAX_GUESTS = 50;
 
 const VehiclePage = ({ id }) => {
-  const { trip, addTransportation, setTripDates } = useTrip();
+  const { trip, addTransportation } = useTrip();
   const { settings } = useSettings();
   const { data: vehicle, loading, error } = useAsync(id, loadVehicle);
   const mine = trip.transportation?._id === id ? trip.transportation : null;
-  const [dates, setDates] = useState(() => savedTripDates(trip));
+  const [dates, changeDates] = useGuestDates();
   const [pickedCount, setPickedCount] = useState(mine?.chosenCount || 1);
   const [choosingDates, setChoosingDates] = useState(false);
   const [gallery, setGallery] = useState(null);
@@ -44,8 +45,7 @@ const VehiclePage = ({ id }) => {
   usePageMeta(vehicle?.name || 'Bikes & vehicles', vehicle?.description?.slice(0, 155));
 
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 2));
-  const days = nightsBetween(dates.checkIn, dates.checkOut);
-  const datesReady = Boolean(dates.checkIn && dates.checkOut && dates.checkIn >= todayInput() && days >= 1 && days <= MAX_DAYS);
+  const datesReady = Boolean(usableDates(dates));
   const total = Math.min(10, vehicle?.totalQuantity || 1);
   const count = Math.min(pickedCount, total);
 
@@ -78,18 +78,15 @@ const VehiclePage = ({ id }) => {
   };
 
   const applyDates = ({ from, to }) => {
-    setDates((prev) => ({ ...prev, checkIn: from, checkOut: to }));
+    changeDates({ checkIn: from, checkOut: to });
     setChoosingDates(false);
     showCard();
   };
 
   const handleAddToTrip = () => {
     const picked = { ...vehicle, chosenCount: count };
-    // A trip that already has its dates keeps them.
-    const chosen = datesReady && !savedTripDates(trip).checkIn ? { checkIn: dates.checkIn, checkOut: dates.checkOut, guests } : null;
     addTransportation(picked);
-    if (chosen) setTripDates(chosen);
-    addToTripDraft({ transportation: picked, dates: chosen || undefined });
+    addToTripDraft({ transportation: picked });
     toast.success(`${vehicle.name} is in your trip.`, { action: { label: 'Plan trip', to: '/customize' } });
   };
 
@@ -104,11 +101,11 @@ const VehiclePage = ({ id }) => {
       count={count}
       countOptions={countOptions}
       onOpenPicker={() => setChoosingDates(true)}
-      onGuests={(value) => setDates((prev) => ({ ...prev, guests: value }))}
+      onGuests={(value) => changeDates({ guests: value })}
       onCount={setPickedCount}
       availability={availability}
       askSimilar={askSimilar}
-      othersLink={`/vehicles?checkIn=${dates.checkIn}&checkOut=${dates.checkOut}&guests=${guests}`}
+      othersLink={`/vehicles${datesQuery({ ...dates, guests })}`}
       quote={quoteData}
       quoteLoading={quote.loading}
       quoteError={quoteError}

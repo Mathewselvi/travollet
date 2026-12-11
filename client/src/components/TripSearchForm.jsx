@@ -53,7 +53,7 @@ const TripSearchForm = ({ initial = {}, variant = 'hero', idPrefix = 'search' })
   const navigate = useNavigate();
   const [checkIn, setCheckIn] = useState(initial.checkIn || '');
   const [checkOut, setCheckOut] = useState(initial.checkOut || '');
-  const [guests, setGuests] = useState(String(initial.guests || 2));
+  const [guests, setGuests] = useState(String(Math.min(MAX_SEARCH_GUESTS, initial.guests || 2)));
 
   const changeCheckIn = (value) => {
     setCheckIn(value);

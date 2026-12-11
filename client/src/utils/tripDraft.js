@@ -37,17 +37,9 @@ export const savedTripDates = (trip) => {
 };
 
 // "Add to my trip" on a detail page also updates a trip that is already in progress.
-// `dates` ({ checkIn, checkOut, guests }) come from the boxes on a stay's page.
-export const addToTripDraft = ({ stay, transportation, activity, removeActivityId, dates }) => {
+export const addToTripDraft = ({ stay, transportation, activity, removeActivityId }) => {
   const draft = readTripDraft();
   if (!draft || draft.editingId) return;
-  if (dates) {
-    draft.dates = { ...draft.dates, ...dates };
-    draft.datesConfirmed = true;
-    // Experiences keep their day only if it is still inside the trip.
-    draft.activities = (draft.activities || []).map((a) => (
-      a.date && (a.date < dates.checkIn || a.date > dates.checkOut) ? { ...a, date: '' } : a));
-  }
   if (stay) {
     draft.stayId = stay._id;
     draft.category = stay.category || draft.category;

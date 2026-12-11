@@ -342,11 +342,10 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   console.log('\nCustom trip: dates → stay → vehicle → experience → pickup → request');
   await step(page, 'build a custom trip and see the live price', async () => {
     await page.goto(BASE + '/customize');
-    const startOver = page.getByRole('button', { name: 'Start over' });
-    if (await startOver.first().isVisible().catch(() => false)) {
-      await startOver.first().click();
-      await page.getByRole('button', { name: 'Start over' }).last().click();
-    }
+    // It starts with the dates searched earlier, and they can be changed.
+    await page.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    if (await page.getByLabel('Check-in Date').inputValue() !== dayInput(70)) throw new Error('the planner does not know the dates searched earlier');
+    await page.getByRole('button', { name: 'Change Dates' }).click();
     await page.getByLabel('Check-in Date').fill(dayInput(40));
     await page.getByLabel('Check-out Date').fill(dayInput(42));
     await page.getByLabel('Number of Travelers').fill('4');
@@ -815,6 +814,70 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await spage.waitForURL(/\/booking-success\//);
     await expectText(spage, 'Cloud Nine Villa');
   });
+  // The card of a page whose dates are known: nothing to fill in.
+  const notAskedAgain = async (card) => {
+    await card.getByRole('button', { name: 'Request to Book' }).waitFor();
+    const asks = await card.getByRole('button', { name: /^(Check-in|Check-out|Pickup|Return|Day|Check Availability|Choose Dates)|Add to Your Trip/i }).count();
+    const fields = await card.getByLabel(/^(Guests|Riders|Travellers)$/).count();
+    if (asks || fields) throw new Error('the page asks for the dates or the group again');
+  };
+  await step(spage, 'after choosing dates only the free stays are listed, and their pages do not ask for the dates again', async () => {
+    await spage.goto(BASE + '/stays');
+    // Still on the dates of the visit before.
+    await spage.waitForURL(new RegExp(`/stays\\?checkIn=${dayInput(90)}&checkOut=${dayInput(92)}&guests=2`));
+    // The owner closed the villa for two nights: 100 and 101.
+    await spage.getByLabel('Check-in', { exact: true }).fill(dayInput(101));
+    await spage.getByLabel('Check-out', { exact: true }).fill(dayInput(103));
+    await spage.getByLabel('Guests', { exact: true }).selectOption('3');
+    await spage.getByRole('button', { name: 'Update' }).click();
+    await spage.waitForURL(new RegExp(`checkIn=${dayInput(101)}`));
+    const villa = spage.locator('div.group', { hasText: 'Cloud Nine Villa' });
+    await villa.waitFor({ state: 'detached' });
+    const homestay = spage.locator('div.group', { hasText: 'Tea Valley Homestay' }).first();
+    await expectText(homestay, '₹3,800 for 2 nights');
+    await homestay.getByRole('link', { name: /^Details\s*:\s*Tea Valley Homestay/ }).click();
+    await spage.waitForURL(new RegExp(`/stays/[a-f0-9]{24}\\?checkIn=${dayInput(101)}&checkOut=${dayInput(103)}&guests=3`));
+    const card = spage.locator('#booking-card');
+    await notAskedAgain(card);
+    await expectText(card, '2 nights · 3 guests');
+    await expectText(card, 'Available for your dates');
+    await expectText(card, '₹3,800');
+    await spage.screenshot({ path: path.join(SHOTS, 'stay-page-with-dates.png') });
+    // They can still change their mind; the list they go back to follows.
+    await card.getByRole('button', { name: 'Change dates or guests' }).click();
+    await card.getByLabel('Guests').selectOption('4');
+    await expectText(card, '₹7,600');
+    await spage.goBack();
+    await spage.waitForURL(new RegExp(`/stays\\?checkIn=${dayInput(101)}&checkOut=${dayInput(103)}&guests=4`));
+    // The bikes, the experiences and the planner know them too.
+    await spage.goto(BASE + '/vehicles');
+    await spage.waitForURL(new RegExp(`/vehicles\\?checkIn=${dayInput(101)}`));
+    await spage.locator('div.group').first().getByRole('link', { name: /^Details/ }).click();
+    await notAskedAgain(card);
+    await expectText(card, '2 days · 4 people');
+    await spage.goto(BASE + '/experiences');
+    await spage.waitForURL(new RegExp(`/experiences\\?checkIn=${dayInput(101)}`));
+    await spage.locator('div.group', { hasText: 'Kolukkumalai Sunrise Jeep' }).getByRole('link', { name: /^Details/ }).click();
+    await notAskedAgain(card);
+    await expectText(card, '₹6,000');
+    if (await card.getByLabel('Your day').inputValue() !== dayInput(101)) throw new Error('the experience does not start on their first day');
+    if (await card.getByLabel('Your day').locator('option').count() !== 3) throw new Error('the days of the trip are not all offered');
+    await card.getByLabel('Your day').selectOption(dayInput(102));
+    await card.getByRole('button', { name: 'Request to Book' }).click();
+    await spage.getByRole('dialog').waitFor();
+    if (await spage.getByRole('dialog').getByLabel('Which day?').inputValue() !== dayInput(102)) throw new Error('the request has another day');
+    await spage.keyboard.press('Escape');
+    await spage.goto(BASE + '/customize');
+    await spage.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    // With no stay free there is something to do.
+    await spage.goto(`${BASE}/stays?checkIn=${dayInput(101)}&checkOut=${dayInput(103)}&guests=50`);
+    await expectText(spage, 'No stays are free for your dates and group');
+    // Cleared dates stay cleared: all the stays, and the stay's page asks.
+    await spage.getByRole('button', { name: 'Clear dates' }).click();
+    await villa.first().waitFor();
+    await villa.first().getByRole('link', { name: /^View Details/ }).click();
+    await spage.locator('#booking-card').getByRole('button', { name: /^Check-in/ }).waitFor();
+  });
   await step(spage, 'stay page: the calendar shows the nights the owner closed, and the card prices the chosen dates', async () => {
     await spage.goto(`${BASE}/stays/${stays.find((s) => s.name === 'Cloud Nine Villa')._id}`);
     await spage.getByRole('button', { name: /^Check-in/ }).click();
@@ -838,6 +901,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await spage.screenshot({ path: path.join(SHOTS, 'stay-calendar.png') });
     await calendar.getByRole('button', { name: 'Done' }).click();
     const card = spage.locator('#booking-card');
+    await notAskedAgain(card);
     await expectText(card, 'Available for your dates');
     await expectText(card, '₹19,000');
     await card.getByRole('button', { name: 'Request to Book' }).click();
@@ -984,7 +1048,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   const rpage = await riderSite.newPage();
   watch(rpage, 'rider');
   const classicId = (await api('/user/transportation')).find((v) => v.name === 'Classic 350')?._id;
-  await step(rpage, 'Bikes page with dates: the price for the days, what is left, and the bike that is out', async () => {
+  await step(rpage, 'Bikes page with dates: the price for the days, what is left, and not the bike that is out', async () => {
     await rpage.goto(BASE + '/vehicles');
     await rpage.getByLabel('Pickup', { exact: true }).fill(bikeFrom);
     await rpage.getByLabel('Return', { exact: true }).fill(bikeTo);
@@ -994,11 +1058,12 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     const scooty = rpage.locator('div.group', { hasText: 'Activa scooter' }).first();
     const bike = rpage.locator('div.group', { hasText: 'Classic 350' }).first();
     await expectText(scooty, '₹1,200 for 2 days · only 1 left');
-    await expectText(bike, 'All out on your dates');
-    if (await bike.getByRole('button', { name: /^Request/ }).count()) throw new Error('a bike that is out can be requested');
+    if (await bike.count()) throw new Error('a bike that is out is listed');
     await rpage.screenshot({ path: path.join(SHOTS, 'bikes-with-dates.png'), fullPage: true });
+    const cab = rpage.locator('div.group', { hasText: 'Sedan with driver' }).first();
+    await cab.waitFor();
     await rpage.getByRole('button', { name: 'Scooty', exact: true }).click();
-    await bike.waitFor({ state: 'detached' });
+    await cab.waitFor({ state: 'detached' });
     await scooty.getByRole('button', { name: /^Request\s*:\s*Activa scooter/ }).click();
     const dialog = rpage.getByRole('dialog');
     await expectText(dialog, '₹1,200');
@@ -1010,8 +1075,14 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   await step(rpage, 'bike page: the calendar shows the days it is out, and the card prices the chosen days', async () => {
     await rpage.goto(`${BASE}/transport/${classicId}`);
     const card = rpage.locator('#booking-card');
+    // Opened from a link, on the dates searched before, when it is out.
+    await expectText(card, 'All out on your dates.');
+    if (await card.getByRole('button', { name: 'Request to Book' }).isEnabled()) throw new Error('a bike that is out can be requested');
+    await card.getByRole('link', { name: 'See what else is free on your dates' }).waitFor();
+    await card.getByRole('button', { name: 'Change days or riders' }).click();
     await card.getByRole('button', { name: /^Pickup/ }).click();
     const calendar = rpage.getByRole('dialog', { name: 'Choose Your Days' });
+    await calendar.getByRole('button', { name: 'Clear' }).click();
     await expectText(calendar, 'Tap your pickup day.');
     const dayName = (date) => rpage.evaluate((d) => new Date(d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }), date);
     const day = async (date, rest = '') => calendar.getByRole('button', { name: new RegExp(`^${await dayName(date)}${rest}`) });
@@ -1082,16 +1153,39 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   });
   await riderSite.close();
   await agencySite.close();
-  await step(apage, 'add a destination with a pasted image link', async () => {
+  // Stands in for Cloudinary copying the picture behind a pasted link; "not-a-picture" links are refused.
+  const copied = [];
+  await adminCtx.route('https://api.cloudinary.com/v1_1/democloud/image/upload', (route) => {
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': '*' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const body = route.request().postDataBuffer().toString('latin1');
+    const link = (/name="file"\r\n\r\n([^\r]*)/.exec(body) || [])[1];
+    copied.push(link);
+    const answer = /not-a-picture/.test(link)
+      ? { status: 400, json: { error: { message: 'Invalid image file' } } }
+      : { status: 200, json: { secure_url: `https://res.cloudinary.com/democloud/image/upload/v1/travollet_uploads/pasted-${copied.length}.jpg`, public_id: `travollet_uploads/pasted-${copied.length}` } };
+    return route.fulfill({ status: answer.status, headers, contentType: 'application/json', body: JSON.stringify(answer.json) });
+  });
+  await step(apage, 'add a destination with pasted image links: copied into our own storage', async () => {
     await apage.getByRole('link', { name: 'Destinations' }).click();
     await apage.getByRole('link', { name: 'Add New Place' }).click();
     await apage.getByLabel('Name *').fill('Top Station');
     await apage.getByLabel('Location *').fill('Top Station, Munnar');
     await apage.getByLabel('Description *').fill('Views over the Western Ghats into Tamil Nadu.');
-    await apage.getByPlaceholder('Or paste an image URL (https://...)').fill('https://example.com/top-station.jpg');
+    const url = apage.getByLabel('Option 2: Image URL');
+    // A page that is not a picture, and a Google Drive share link next to a normal picture.
+    await url.fill('https://example.com/not-a-picture');
     await apage.getByRole('button', { name: 'Add', exact: true }).click();
+    await expectText(apage, 'That link does not open a picture');
+    await url.fill('https://example.com/top-station.jpg\nhttps://drive.google.com/file/d/Drive-Photo_1/view?usp=sharing');
+    await apage.getByRole('button', { name: 'Add', exact: true }).click();
+    await expectText(apage, '2 photos added');
+    if (await url.inputValue()) throw new Error('the links stay in the box after they were added');
+    if (copied.slice(1).join(' ') !== 'https://example.com/top-station.jpg https://lh3.googleusercontent.com/d/Drive-Photo_1=w2400') throw new Error(`copied ${copied.join(' ')}`);
     await apage.getByRole('button', { name: 'Create Place' }).click();
     await expectText(apage, 'Place saved');
+    const saved = (await api('/user/destinations')).find((d) => d.name === 'Top Station');
+    if (saved.images.length !== 2 || !saved.images.every((src) => src.startsWith('https://res.cloudinary.com/democloud/'))) throw new Error(`saved ${saved.images.join(' ')}`);
     await apage.screenshot({ path: path.join(SHOTS, 'admin-destinations.png'), fullPage: true });
   });
   await step(apage, 'new package form shows the day-by-day editor', async () => {
@@ -1217,6 +1311,34 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await apage.getByRole('heading', { name: /Discover Munnar/ }).waitFor();
     await apage.waitForTimeout(1000);
     if (await apage.locator('section video').count()) throw new Error('the video is still on the home page');
+  });
+  await step(apage, 'every form that takes photos has both options: upload and image URL', async () => {
+    for (const form of ['stays', 'transportation', 'sightseeing', 'tour-packages', 'destinations', 'airport-transfers']) {
+      await apage.goto(`${BASE}/admin/${form}/new`);
+      await apage.getByText(/^Option 1: Upload Images?$/).waitFor();
+      await apage.getByLabel('Option 2: Image URL').waitFor();
+    }
+  });
+  await step(apage, 'gallery and Site Content: a photo from an image URL', async () => {
+    await apage.goto(BASE + '/admin/gallery');
+    await apage.getByLabel('Option 2: Image URL').fill('https://example.com/gallery.jpg');
+    await apage.getByRole('button', { name: 'Add to Gallery' }).click();
+    await expectText(apage, '1 photo added to the gallery');
+    const [photo] = await api('/gallery');
+    if (!photo.imageUrl.startsWith('https://res.cloudinary.com/democloud/') || !photo.publicId) throw new Error(`the gallery saved ${photo.imageUrl}`);
+    await apage.getByRole('button', { name: /^Delete photo/ }).first().click();
+    await apage.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expectText(apage, 'Photo deleted');
+
+    await apage.goto(BASE + '/admin/content');
+    await apage.getByRole('button', { name: 'Add Missing Image Slots' }).click();
+    await apage.getByRole('button', { name: /^Image URL\s*:\s*Contact banner$/ }).click();
+    await apage.getByLabel('Paste the image URL').fill('https://example.com/contact.jpg');
+    await apage.getByRole('button', { name: 'Use', exact: true }).click();
+    await expectText(apage, 'Contact banner updated');
+    const banner = (await api('/content')).find((item) => item.key === 'contact_hero_bg');
+    if (!banner.imageUrl.startsWith('https://res.cloudinary.com/democloud/')) throw new Error(`the banner is ${banner.imageUrl}`);
+    await apage.screenshot({ path: path.join(SHOTS, 'admin-content.png'), fullPage: true });
   });
   await adminCtx.close();
 
@@ -1469,6 +1591,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
         { ...room, _id: 'b'.repeat(24), name: 'Valley Suite', pricePerNight: 6000, images: [] }
       ] } });
     });
+    await ppage.evaluate(() => sessionStorage.removeItem('guestDates'));
     await ppage.goto(`${BASE}/stays/${villa._id}`);
     const counter = ppage.getByRole('button', { name: /^See all 4 photos/ });
     await counter.waitFor();
@@ -1501,6 +1624,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   });
   await step(ppage, 'phone: a sightseeing page shows the photo first, then the booking card, and the day is picked in a pop-up calendar', async () => {
     const jeep = activities.find((a) => a.name === 'Kolukkumalai Sunrise Jeep');
+    await ppage.evaluate(() => sessionStorage.removeItem('guestDates'));
     await ppage.goto(`${BASE}/activity/${jeep._id}`);
     const card = ppage.locator('#booking-card');
     await card.waitFor();
@@ -1510,6 +1634,9 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
       card: document.querySelector('#booking-card').getBoundingClientRect().top
     }));
     if (places.photo < 300 || places.name < places.photo || places.card < places.name || places.card > 1000) throw new Error(`wrong order on the page: ${JSON.stringify(places)}`);
+    await card.getByRole('button', { name: 'Add to Your Trip' }).click();
+    await card.getByRole('button', { name: 'Remove from trip' }).click();
+    await card.getByRole('button', { name: 'Add to Your Trip' }).waitFor();
     await card.getByLabel('Travellers').selectOption('3');
     await card.getByRole('button', { name: 'Check Availability' }).click();
     const calendar = ppage.getByRole('dialog', { name: 'Choose Your Day' });
@@ -1530,9 +1657,18 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     const dialog = ppage.getByRole('dialog', { name: 'Kolukkumalai Sunrise Jeep' });
     await expectText(dialog, '₹4,500');
     await ppage.keyboard.press('Escape');
-    await card.getByRole('button', { name: 'Or add it to your trip' }).click();
-    await card.getByRole('button', { name: 'Remove from trip' }).click();
-    await card.getByRole('button', { name: 'Or add it to your trip' }).waitFor();
+  });
+  await step(ppage, 'phone: pages opened with dates fit the screen and show the price at once', async () => {
+    const dated = `?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`;
+    for (const route of [`/stays/${stays[0]._id}`, `/transport/${vehicles[0]._id}`, `/activity/${activities[0]._id}`]) {
+      await ppage.goto(BASE + route + dated);
+      const card = ppage.locator('#booking-card');
+      await card.getByRole('button', { name: 'Request to Book' }).waitFor();
+      await expectText(card, 'Total');
+      await card.getByRole('button', { name: /^Change/ }).click();
+      const overflow = await ppage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`${route} is ${overflow}px wider than the screen`);
+    }
   });
   await step(ppage, 'phone: the planner guide sits above the price bar and steps aside at the summary', async () => {
     await ppage.goto(`${BASE}/customize?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`);
