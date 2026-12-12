@@ -42,6 +42,20 @@ require('google-auth-library').OAuth2Client.prototype.verifyIdToken = async ({ i
 // Cloudinary deletes are recorded too, so the tests never call the real service.
 const destroyed = [];
 require('cloudinary').v2.uploader.destroy = async (publicId, options = {}) => { destroyed.push(options.resource_type === 'video' ? `video:${publicId}` : publicId); return { result: 'ok' }; };
+// Short Google Maps links are answered here, so the tests never call Google: the first forwards
+// to a place (pin 10.0348154, 77.0388941; middle of the map 10.0316446, 77.013301), via the
+// consent page as Google does in some countries; the others go nowhere or somewhere else.
+const SHORT_MAP_LINKS = {
+  'https://maps.app.goo.gl/PlaceLink1': 'https://consent.google.com/m?continue=' + encodeURIComponent('https://www.google.com/maps/place/Serene+Biovalley/@10.0316446,77.013301,11150m/data=!3m1!1e3!4m9!3m8!1s0x3b07:0xdd3f!8m2!3d10.0348154!4d77.0388941!16s%2Fg%2F11xl?entry=tts'),
+  'https://maps.app.goo.gl/Elsewhere1': 'https://example.com/maps/@10.5,77.5,15z'
+};
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (address, options) => {
+  const href = String(address);
+  if (!href.startsWith('https://maps.app.goo.gl/')) return realFetch(address, options);
+  const next = SHORT_MAP_LINKS[href];
+  return next ? new Response(null, { status: 302, headers: { location: next } }) : new Response('Not found', { status: 404 });
+};
 
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const jwt = require('jsonwebtoken');
@@ -985,6 +999,25 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal(villa.roomTypes[0].costPerNight, 3000, 'admins see room costs');
     const bad = await call('POST', '/admin/stays', { name: 'X', category: 'basic', pricePerNight: 100, maxOccupancy: 2, location: 'x', coordinates: 'somewhere nice' }, adminToken);
     assert.equal(bad.status, 400); assert.match(bad.data.message, /latitude, longitude/);
+  });
+  await test('short Google Maps links work, and a place link gives its pin, not the middle of the map', async () => {
+    const PIN = { lat: 10.0348154, lng: 77.0388941 };
+    const base = { name: 'Map test', category: 'basic', pricePerNight: 100, maxOccupancy: 2, location: 'x' };
+    const short = await call('POST', '/admin/stays', { ...base, coordinates: 'https://maps.app.goo.gl/PlaceLink1' }, adminToken);
+    assert.equal(short.status, 201, JSON.stringify(short.data));
+    assert.deepEqual(short.data.item.coordinates, PIN, 'a short link pasted as the position');
+    const id = short.data.item._id;
+    const fromMapLink = await call('PUT', `/admin/stays/${id}`, { coordinates: '', mapLink: 'https://maps.app.goo.gl/PlaceLink1' }, adminToken);
+    assert.equal(fromMapLink.status, 200, JSON.stringify(fromMapLink.data));
+    assert.deepEqual(fromMapLink.data.item.coordinates, PIN, 'taken from a short map link');
+    assert.equal(fromMapLink.data.item.mapLink, 'https://maps.app.goo.gl/PlaceLink1', 'the link is kept as pasted');
+    const full = await call('PUT', `/admin/stays/${id}`, { coordinates: 'https://www.google.com/maps/place/X/@10.0316446,77.013301,11150m/data=!3m1!1e3!4m9!3m8!8m2!3d10.0348154!4d77.0388941' }, adminToken);
+    assert.deepEqual(full.data.item.coordinates, PIN, 'a full place link');
+    for (const [link, what] of [['https://maps.app.goo.gl/Gone1', 'a link Google does not know'], ['https://maps.app.goo.gl/Elsewhere1', 'a link leaving Google']]) {
+      const r = await call('PUT', `/admin/stays/${id}`, { coordinates: link }, adminToken);
+      assert.equal(r.status, 400, what); assert.match(r.data.message, /short map link/, what);
+    }
+    assert.equal((await call('DELETE', `/admin/stays/${id}`, undefined, adminToken)).status, 200);
   });
   await test('guests never see the real name, address, pin, owner or buying prices before booking', async () => {
     const details = (await call('GET', `/user/stays/details/${villaId}`)).data;

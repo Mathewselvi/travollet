@@ -22,7 +22,7 @@ const {
 } = require('../utils/availability');
 const { isoDay, monthDays, indianToday } = require('../utils/dates');
 const { roomUnits } = require('../utils/stayRates');
-const { parseCoordinates } = require('../utils/catalog');
+const { readMapPosition, isShortMapLink } = require('../utils/catalog');
 const {
   parseCalendarChange, applyCalendarChange, calendarClashes, confirmCalendar
 } = require('../utils/calendarChanges');
@@ -101,17 +101,20 @@ const optionalPhone = (data, field, label) => {
   data[field] = phone;
 };
 
-// "10.0889, 77.0595" or a Google Maps link → { lat, lng }. Taken from the map link when no
-// position is typed.
-const prepareLocation = (data) => {
+// "10.0889, 77.0595" or a Google Maps link (short maps.app.goo.gl ones too) → { lat, lng }.
+// Taken from the map link when no position is typed.
+const prepareLocation = async (data) => {
   if ('coordinates' in data) {
     const empty = data.coordinates === null || data.coordinates === '' || data.coordinates === undefined;
-    const point = empty ? null : parseCoordinates(data.coordinates);
+    const point = empty ? null : await readMapPosition(data.coordinates);
+    if (!empty && !point && isShortMapLink(data.coordinates)) {
+      throw new BookingInputError('Could not read the position from that short map link. Open it in Google Maps, copy the full link from the address bar (or the numbers, like 10.0889, 77.0595) and paste that instead.');
+    }
     if (!empty && !point) throw new BookingInputError('Location must be "latitude, longitude" (for example 10.0889, 77.0595) or a Google Maps link.');
     data.coordinates = point || undefined;
   }
   if (data.mapLink && !data.coordinates) {
-    const point = parseCoordinates(data.mapLink);
+    const point = await readMapPosition(data.mapLink);
     if (point) data.coordinates = point;
   }
   if (data.mapLink && !/^https?:\/\/\S+$/i.test(String(data.mapLink).trim())) throw new BookingInputError('The map link must start with https://');
@@ -121,7 +124,7 @@ const prepareStay = async (data, doc) => {
   optionalPhone(data, 'ownerPhone', "The owner's phone");
   optionalPhone(data, 'ownerWhatsapp', "The owner's WhatsApp number");
   optionalPhone(data, 'frontDeskPhone', 'The front desk phone');
-  prepareLocation(data);
+  await prepareLocation(data);
   for (const season of Array.isArray(data.seasons) ? data.seasons : []) {
     if (season && season.from && season.to && new Date(season.to) < new Date(season.from)) {
       throw new BookingInputError(`The season "${season.label || ''}" ends before it starts.`);
@@ -152,7 +155,7 @@ const prepareStay = async (data, doc) => {
 
 const prepareActivity = async (data, doc) => {
   optionalPhone(data, 'operatorPhone', "The operator's phone");
-  prepareLocation(data);
+  await prepareLocation(data);
   if (Array.isArray(data.slots)) {
     data.slots = data.slots.filter(Boolean).sort((a, b) => String(a.time).localeCompare(String(b.time)));
     const times = data.slots.map((slot) => slot.time);

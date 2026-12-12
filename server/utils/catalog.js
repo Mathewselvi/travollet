@@ -52,21 +52,59 @@ const roughArea = (point) => (validPoint(point)
 
 const mapLinkFor = (point) => (validPoint(point) ? `https://www.google.com/maps/search/?api=1&query=${point.lat},${point.lng}` : undefined);
 
-// The exact position from what the team pastes: "10.0889, 77.0595" or a Google Maps link
-// (…/@10.0889,77.0595,15z or …?q=10.0889,77.0595). null when there is none.
+const decoded = (text) => {
+  try { return decodeURIComponent(text); } catch { return text; }
+};
+
+// The exact position from what the team pastes: "10.0889, 77.0595" or a full Google Maps link.
+// A place link's pin (…!3d10.0348!4d77.0388) comes first: its "@10.03,77.01" is only the middle
+// of the map on screen, which can be kilometres away. null when there is none.
 const parseCoordinates = (value) => {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const point = { lat: Number(value.lat), lng: Number(value.lng) };
     return validPoint(point) ? point : null;
   }
-  const text = String(value || '');
-  const match = /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/.exec(text)
-    || /[?&](?:q|query|ll|destination)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/.exec(text)
+  const text = decoded(String(value || ''));
+  const match = /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/.exec(text)
+    || /[?&](?:q|query|destination|ll)=(-?\d{1,2}\.\d+),[\s+]*(-?\d{1,3}\.\d+)/.exec(text)
+    || /\/(?:place|search)\/(-?\d{1,2}\.\d+),[\s+]*(-?\d{1,3}\.\d+)/.exec(text)
+    || /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/.exec(text)
     || /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(text);
   if (!match) return null;
   const point = { lat: Number(match[1]), lng: Number(match[2]) };
   return validPoint(point) ? point : null;
 };
+
+// Short links from the Google Maps share button (maps.app.goo.gl/…) hide the position: Google
+// forwards them to the full link. Only Google's own addresses are followed, a few steps at most.
+const SHORT_MAP_LINK = /^(?:maps\.app\.goo\.gl|goo\.gl|g\.co)$/i;
+const GOOGLE_ADDRESS = /(?:^|\.)(?:google\.[a-z]{2,3}(?:\.[a-z]{2})?|goo\.gl|g\.co)$/i;
+const isShortMapLink = (value) => {
+  try { return SHORT_MAP_LINK.test(new URL(String(value || '').trim()).hostname); } catch { return false; }
+};
+const followShortMapLink = async (value) => {
+  if (!isShortMapLink(value)) return null;
+  let address = new URL(String(value).trim());
+  const signal = AbortSignal.timeout(5000);
+  try {
+    for (let step = 0; step < 4; step++) {
+      const res = await fetch(address.href, { redirect: 'manual', signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; TravolletAdmin/1.0)' } });
+      if (res.body) res.body.cancel().catch(() => {});
+      const next = res.status >= 300 && res.status < 400 && res.headers.get('location');
+      if (!next) return null;
+      address = new URL(next, address);
+      if (!GOOGLE_ADDRESS.test(address.hostname)) return null;
+      const point = parseCoordinates(address.href);
+      if (point) return point;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+// parseCoordinates, following a short Google Maps link when that is what was pasted.
+const readMapPosition = async (value) => parseCoordinates(value) || followShortMapLink(value);
 
 // The name guests see before their booking is confirmed.
 const guestStayName = (stay) => (stay && (stay.displayName || stay.name)) || '';
@@ -157,6 +195,8 @@ module.exports = {
   publicBookingItems,
   guestStayName,
   parseCoordinates,
+  readMapPosition,
+  isShortMapLink,
   roughArea,
   validPoint,
   mapLinkFor,
