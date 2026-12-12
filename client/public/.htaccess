@@ -1,0 +1,24 @@
+# Hostinger serves the built website from this folder.
+# This does the job that client/vercel.json did on Vercel.
+
+Options -MultiViews
+RewriteEngine On
+
+# www.travollet.in -> travollet.in
+RewriteCond %{HTTP_HOST} ^www\.travollet\.in$ [NC]
+RewriteRule ^(.*)$ https://travollet.in/$1 [R=301,L]
+
+# Send every address that is not a real file or folder to the React app,
+# so links like /login, /packages/... and page refreshes work.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ /index.html [L]
+
+# Same security headers as client/vercel.json
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' https://res.cloudinary.com; connect-src 'self' https:; frame-src https://accounts.google.com/; object-src 'none'; base-uri 'self'; form-action 'self'"
+</IfModule>
