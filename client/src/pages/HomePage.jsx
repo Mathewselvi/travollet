@@ -4,6 +4,7 @@ import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, P
 import Marquee from '../components/common/Marquee';
 import BentoGallery from '../components/home/BentoGallery';
 import TripSearchForm from '../components/TripSearchForm';
+import StoryPhoto from '../components/common/StoryPhoto';
 import { useContent, useTrip } from '../context/hooks';
 import { knownDates } from '../utils/guestDates';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
@@ -286,10 +287,11 @@ const HomePage = () => {
         </div>
       </section>
 
-      <section className="py-32 bg-gray-50 overflow-hidden">
+      {/* Text above the photo on phones and tablets, beside it on laptops. */}
+      <section className="py-20 lg:py-32 bg-gray-50 overflow-hidden">
         <div className="max-w-[1400px] mx-auto px-6">
-          <div className="flex flex-col md:flex-row items-center gap-20">
-            <div className="w-full md:w-1/2 reveal-on-scroll">
+          <div className="flex flex-col lg:flex-row items-center gap-14 lg:gap-20">
+            <div className="w-full lg:w-1/2 reveal-on-scroll">
               <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Our Philosophy</span>
               <h2 className="text-4xl lg:text-6xl font-bold text-black mb-8 leading-tight font-serif">
                 Crafting Unforgettable <br />
@@ -310,27 +312,27 @@ const HomePage = () => {
                 </div>
               </div>
             </div>
-            <div className="w-full md:w-1/2 relative reveal-on-scroll" style={{ transitionDelay: '200ms' }}>
+            <div className="w-full lg:w-1/2 relative reveal-on-scroll" style={{ transitionDelay: '200ms' }}>
               <div className="absolute -top-12 -left-12 w-24 h-24 bg-gray-200 rounded-full z-0 opacity-50"></div>
               <div className="absolute -bottom-12 -right-12 w-32 h-32 border-2 border-gray-200 rounded-full z-0 opacity-50"></div>
               {content.home_philosophy_bg ? (
-                <img
+                <StoryPhoto
                   src={optimizedImage(content.home_philosophy_bg, 1300)}
                   alt="Our Story"
                   loading="lazy"
                   decoding="async"
                   onError={hideBrokenImage}
-                  className="relative z-10 w-full h-[700px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
+                  className="lg:h-[700px]"
                 />
               ) : (
-                <img
+                <StoryPhoto
                   src="/images/about.jpg"
                   srcSet="/images/about.jpg 900w, /images/about-1300.jpg 1300w"
-                  sizes="(min-width: 768px) 50vw, 100vw"
+                  sizes="(min-width: 1024px) 50vw, 100vw"
                   alt="Our Story"
                   loading="lazy"
                   decoding="async"
-                  className="relative z-10 w-full h-[700px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
+                  className="lg:h-[700px]"
                 />
               )}
             </div>

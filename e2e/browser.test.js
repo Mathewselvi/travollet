@@ -1572,6 +1572,30 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
       await ppage.emulateMedia({ reducedMotion: 'no-preference' });
     }
   });
+  // The black-and-white "Our Philosophy" photo: its size, and how it turns to colour (a tap on
+  // phones and tablets, the mouse on laptops).
+  const philosophyPhoto = async (page, { maxHeight, minHeight, mouse }) => {
+    await page.goto(BASE + '/');
+    await page.waitForLoadState('networkidle');
+    const photo = page.locator('img[alt="Our Story"]');
+    await photo.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(800);
+    const filter = () => photo.evaluate((el) => getComputedStyle(el).filter);
+    const { height } = await photo.boundingBox();
+    if (height > maxHeight || height < minHeight) throw new Error(`the photo is ${Math.round(height)}px tall`);
+    if (await filter() !== 'grayscale(1)') throw new Error('the photo does not start in black and white');
+    if (mouse) await photo.hover();
+    else await photo.tap();
+    await page.waitForTimeout(900);
+    if (await filter() !== 'grayscale(0)') throw new Error(`${mouse ? 'the mouse' : 'a tap'} does not bring the colour`);
+    if (mouse) await page.mouse.move(5, 5);
+    else await photo.tap();
+    await page.waitForTimeout(900);
+    if (await filter() !== 'grayscale(1)') throw new Error('the photo does not go back to black and white');
+  };
+  await step(ppage, 'phone: the philosophy photo is small and a tap turns it to colour', async () => {
+    await philosophyPhoto(ppage, { minHeight: 300, maxHeight: 480 });
+  });
   await step(ppage, 'phone: footer links and the search fields are big enough to tap', async () => {
     await ppage.goto(BASE + '/');
     const small = await ppage.evaluate(() => [...document.querySelectorAll('footer a, footer button, form[aria-label="Search your trip"] :is(input, select, button)')]
@@ -1710,6 +1734,9 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     const [services, styles] = states;
     if (services.animations || services.shown !== 4 || services.rows !== 1 || styles.animations || styles.shown !== 3 || styles.rows !== 1) throw new Error(JSON.stringify(states));
   });
+  await step(lpage, 'laptop: the philosophy photo stands tall beside the text and the mouse turns it to colour', async () => {
+    await philosophyPhoto(lpage, { minHeight: 690, maxHeight: 710, mouse: true });
+  });
   const tablet = await newContext(browser, { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true });
   const tabPage = await tablet.newPage();
   watch(tabPage, 'tablet');
@@ -1733,6 +1760,9 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
       return { animations: track.getAnimations().length, shown: shown.length, rows: new Set(shown.map((card) => Math.round(card.getBoundingClientRect().top))).size };
     });
     if (styles.animations || styles.shown !== 3 || styles.rows !== 1) throw new Error(`travel styles on a tablet: ${JSON.stringify(styles)}`);
+  });
+  await step(tabPage, 'tablet: the philosophy photo is wide under the text and a tap turns it to colour', async () => {
+    await philosophyPhoto(tabPage, { minHeight: 400, maxHeight: 560 });
   });
   await tablet.close();
   await step(lpage, 'laptop: the menu bar fits with a long name and a trip in progress, and becomes the menu button when it would not', async () => {

@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useContent, useSettings } from '../context/hooks';
 import PageHero from '../components/ui/PageHero';
+import StoryPhoto from '../components/common/StoryPhoto';
 import usePageMeta from '../utils/usePageMeta';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 
@@ -35,10 +36,10 @@ const AboutPage = () => {
       />
 
       {/* Story */}
-      <section className="py-32 bg-white overflow-hidden">
+      <section className="py-20 lg:py-32 bg-white overflow-hidden">
         <div className="max-w-[1400px] mx-auto px-6">
-          <div className="flex flex-col md:flex-row items-center gap-20">
-            <div className="w-full md:w-1/2 reveal-on-scroll">
+          <div className="flex flex-col lg:flex-row items-center gap-14 lg:gap-20">
+            <div className="w-full lg:w-1/2 reveal-on-scroll">
               <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Our Story</span>
               <h2 className="text-4xl md:text-6xl font-bold text-black mb-8 leading-tight font-serif">
                 Munnar Trips, <br />
@@ -46,16 +47,16 @@ const AboutPage = () => {
               </h2>
               <p className="text-gray-600 text-xl leading-relaxed font-light whitespace-pre-line">{story}</p>
             </div>
-            <div className="w-full md:w-1/2 relative reveal-on-scroll" style={{ transitionDelay: '200ms' }}>
+            <div className="w-full lg:w-1/2 relative reveal-on-scroll" style={{ transitionDelay: '200ms' }}>
               <div className="absolute -top-12 -left-12 w-24 h-24 bg-gray-200 rounded-full z-0 opacity-50"></div>
               <div className="absolute -bottom-12 -right-12 w-32 h-32 border-2 border-gray-200 rounded-full z-0 opacity-50"></div>
-              <img
+              <StoryPhoto
                 src={optimizedImage(content.home_philosophy_bg || '/images/about.jpg', 1300)}
                 alt={`The ${settings.businessName} team`}
                 loading="lazy"
                 decoding="async"
                 onError={hideBrokenImage}
-                className="relative z-10 w-full h-[500px] md:h-[600px] object-cover rounded-[30px] shadow-2xl grayscale hover:grayscale-0 transition-all duration-1000"
+                className="lg:h-[600px]"
               />
             </div>
           </div>
