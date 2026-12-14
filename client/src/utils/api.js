@@ -68,6 +68,8 @@ export const userAPI = {
   getDestination: (id) => api.get(`/user/destinations/${id}`),
   getAirportTransfers: () => api.get('/user/airport-transfers'),
   calculatePrice: (data) => api.post('/user/calculate-price', data),
+  // "Find my stay": { budget, guests, checkIn?, checkOut?, wants: [...] } → the best three with a reason each.
+  findMyStay: (data) => api.post('/user/find-my-stay', data),
 };
 
 export const tourPackageAPI = {

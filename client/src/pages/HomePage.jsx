@@ -1,12 +1,12 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play } from 'lucide-react';
+import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play, Sparkles } from 'lucide-react';
 import Marquee from '../components/common/Marquee';
 import BentoGallery from '../components/home/BentoGallery';
-import TripSearchForm from '../components/TripSearchForm';
+import FindStayForm from '../components/findStay/FindStayForm';
+import useFindStay from '../components/findStay/useFindStay';
 import StoryPhoto from '../components/common/StoryPhoto';
-import { useContent, useTrip } from '../context/hooks';
-import { knownDates } from '../utils/guestDates';
+import { useContent } from '../context/hooks';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
@@ -146,8 +146,19 @@ const StyleCard = ({ category, image, index, copy }) => (
 const HomePage = () => {
   usePageMeta('');
   const { content } = useContent();
-  const { trip } = useTrip();
   const hero = useHeroVideo(content.home_hero_video);
+
+  // "Find my stay" in the banner: searching opens the Stays page with the AI's picks first.
+  const finder = useFindStay();
+  const budgetRef = useRef(null);
+  // The floating "Find my stay" button on this page brings guests to the box.
+  useEffect(() => {
+    const focus = () => budgetRef.current?.focus({ preventScroll: true });
+    window.addEventListener('findstay:focus', focus);
+    return () => window.removeEventListener('findstay:focus', focus);
+  }, []);
+  const { checkIn, checkOut, guests } = finder.form;
+  const tripSearch = checkIn && checkOut ? `/search?${new URLSearchParams({ checkIn, checkOut, guests })}` : '/search';
 
   // Sliding rows that can also be dragged: the service cards on phones and tablets, the three travel
   // styles on phones (tablets and laptops show them side by side).
@@ -204,8 +215,18 @@ const HomePage = () => {
               <span className="block lg:inline">Stays, jeep safaris, packages</span>{' '}
               and more —<br className="hidden lg:block" />{' '}all in one place.
             </p>
-            <div className="-mx-3 mt-8 md:mx-0 lg:mt-9">
-              <TripSearchForm idPrefix="home" initial={knownDates(trip) || {}} />
+            <div id="find-my-stay" className="-mx-3 mt-8 scroll-mt-28 md:mx-0 lg:mt-9">
+              <p className="mb-3 flex items-center gap-2 px-3 text-sm font-medium text-white/95 md:px-0">
+                <Sparkles className="h-4 w-4 shrink-0 text-[#f8c96c]" strokeWidth={2} aria-hidden="true" />
+                Tell us your budget. Our AI picks your best 3 stays.
+              </p>
+              <FindStayForm finder={finder} idPrefix="home" variant="hero" budgetRef={budgetRef} />
+              <p className="mt-3 px-3 text-sm text-white/90 md:px-0">
+                Planning the whole trip?{' '}
+                <Link to={tripSearch} className="font-semibold text-white underline underline-offset-4 hover:text-[#f8c96c]">
+                  Search packages &amp; experiences
+                </Link>
+              </p>
             </div>
           </div>
         </div>

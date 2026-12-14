@@ -13,6 +13,7 @@ import PhotoGallery from '../components/details/PhotoGallery';
 import ReviewsSection from '../components/details/ReviewsSection';
 import RoomPicker from '../components/details/RoomPicker';
 import SlidesPage, { SlidesPageSkeleton } from '../components/details/SlidesPage';
+import TripExtras from '../components/details/TripExtras';
 import StayBookingCard from '../components/details/StayBookingCard';
 import StayDatePicker from '../components/details/StayDatePicker';
 import { userAPI } from '../utils/api';
@@ -112,6 +113,15 @@ const StayPage = ({ id }) => {
 
   const checkAvailability = () => (datesReady ? showCard() : setChoosingDates(true));
 
+  // Sightseeing or a bike added below: this stay goes into the trip with it, unless the trip
+  // already has a stay.
+  const keepStayInTrip = () => {
+    if (trip.stay) return;
+    const picked = { ...stay, chosenRoomTypeId: roomTypeId || '', chosenMealPlan: mealPlan };
+    addStay(picked);
+    addToTripDraft({ stay: picked });
+  };
+
   const handleAddToTrip = () => {
     const picked = { ...stay, chosenRoomTypeId: roomTypeId || '', chosenMealPlan: mealPlan };
     addStay(picked);
@@ -189,6 +199,7 @@ const StayPage = ({ id }) => {
         )}
         <AreaMap area={stay.area} />
         <ReviewsSection type="stay" itemId={stay._id} />
+        <TripExtras dates={datesReady ? { checkIn: dates.checkIn, checkOut: dates.checkOut } : null} guests={guests} onKeepStay={keepStayInTrip} />
       </SlidesPage>
 
       {choosingDates && (

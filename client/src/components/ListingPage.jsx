@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Link, Navigate, useLocation, useNavigationType, useSearchParams } from 'react-router-dom';
 import { useTrip } from '../context/hooks';
 import PageHero from './ui/PageHero';
@@ -10,6 +10,12 @@ import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
 import { formatDate, nightsBetween, plural } from '../utils/format';
 import { datesInAddress, datesQuery, forgetDates, knownDates, rememberDates, sameDates } from '../utils/guestDates';
+import { userAPI } from '../utils/api';
+import FindStayPicks from './findStay/FindStayPicks';
+import { searchFromAddress } from './findStay/useFindStay';
+
+// The AI's picks for a "Find my stay" search (Stays page only).
+const loadPicks = (search) => userAPI.findMyStay(search).then((r) => r.data);
 
 // Photo banner, a card that overlaps it, then every item as a card. With `browse` the card takes
 // the dates right here: then only what is free for them is listed, with the price, filters,
@@ -20,6 +26,11 @@ const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load
   const [params, setParams] = useSearchParams();
   const dates = browse ? datesInAddress(params) : null;
   const { data: items, loading, error } = useAsync(dates || 'all', load);
+  // A "Find my stay" search in the address: the AI's picks go first, the other stays below them.
+  const aiSearch = type === 'stay' ? searchFromAddress(params) : null;
+  const picks = useAsync(aiSearch, loadPicks);
+  const pickIds = useMemo(() => new Set((picks.data?.picks || []).map((item) => item._id)), [picks.data]);
+  const listed = aiSearch && items ? items.filter((item) => !pickIds.has(item._id)) : items;
   const search = (next) => setParams({ checkIn: next.checkIn, checkOut: next.checkOut, guests: String(next.guests) }, { replace: true });
   const clear = () => {
     forgetDates();
@@ -35,7 +46,9 @@ const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load
       <PageHero imageKey={imageKey} fallback={fallback} title={title} subtitle={subtitle} />
 
       <div className="max-w-7xl mx-auto px-6 -mt-20 relative z-10">
-        {browse ? (
+        {aiSearch ? (
+          <FindStayPicks search={aiSearch} picks={picks} />
+        ) : browse ? (
           <div className="bg-white rounded-2xl shadow-xl p-6 sm:p-8 mb-12 border border-gray-100">
             <div className="mb-6">
               <h2 className="text-2xl font-serif font-bold mb-2 text-black">{dates ? 'Your Dates' : cta.title}</h2>
@@ -73,7 +86,7 @@ const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load
         )}
 
         <div className="flex items-center gap-4 mb-8 mt-16">
-          <h2 className="text-3xl font-serif font-bold text-black">{heading}</h2>
+          <h2 className="text-3xl font-serif font-bold text-black">{aiSearch ? `More ${heading.charAt(0).toLowerCase()}${heading.slice(1)}` : heading}</h2>
           <div className="h-px bg-gray-200 flex-grow"></div>
         </div>
         {dates && items?.length > 0 && (
@@ -86,7 +99,7 @@ const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load
         {browse ? (
           <CatalogGrid
             type={type}
-            items={items}
+            items={listed}
             loading={loading}
             error={error}
             dates={dates}
@@ -135,7 +148,12 @@ const ListingPage = (props) => {
   const back = useNavigationType() === 'POP' && key !== 'default';
   const inAddress = datesInAddress(params);
   const known = props.browse ? knownDates(trip) : null;
-  if (known && (!inAddress || (back && !sameDates(inAddress, known)))) return <Navigate to={datesQuery(known)} replace />;
+  if (known && (!inAddress || (back && !sameDates(inAddress, known)))) {
+    // Keep a "Find my stay" search (budget, wishes) when the dates are added.
+    const next = new URLSearchParams(datesQuery(known));
+    for (const name of ['budget', 'wants']) if (params.get(name)) next.set(name, params.get(name));
+    return <Navigate to={`?${next}`} replace />;
+  }
   return <Listing {...props} />;
 };
 

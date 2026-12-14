@@ -10,6 +10,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import ScrollManager from './components/ScrollManager';
 import RevealOnScroll from './components/RevealOnScroll';
 import ChatWidget from './components/ChatWidget';
+import FindStayLauncher from './components/findStay/FindStayLauncher';
 import ToastHost from './components/ui/ToastHost';
 import ConfirmHost from './components/ui/ConfirmHost';
 import PageLoader from './components/ui/PageLoader';
@@ -88,6 +89,7 @@ const Layout = ({ children }) => {
       <main className="flex-grow">{children}</main>
       {!isAdminRoute && <Footer />}
       <ChatWidget />
+      {!isAdminRoute && <FindStayLauncher />}
       {!isAdminRoute && <IntroGate />}
       <RevealOnScroll />
     </div>

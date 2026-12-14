@@ -286,13 +286,15 @@ html.lenis body {
 }
 
 /* A form dialog is open: keep the floating chat button from covering it. */
-body[data-modal='open'] .chat-launcher {
+body[data-modal='open'] .chat-launcher,
+body[data-modal='open'] .find-stay-launcher:not(:has([role='dialog'])) {
   display: none;
 }
 
 /* The trip planner guide sits at the bottom of the screen on phones, where the chat button is. */
 @media (max-width: 1023.98px) {
-  body[data-guide='open'] .chat-launcher {
+  body[data-guide='open'] .chat-launcher,
+  body[data-guide='open'] .find-stay-launcher {
     display: none;
   }
 }

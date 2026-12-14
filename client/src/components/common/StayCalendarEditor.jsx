@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { CalendarCheck, ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
 import { adminAPI, ownerAPI } from '../../utils/api';
 import { toast } from '../../utils/toast';
 import useAsync from '../../utils/useAsync';
 import { daysInRange, formatDate, formatDateRange, monthLabel, plural, shiftMonth, timeAgo, todayInput } from '../../utils/format';
 
-// The stay's calendar, night by night and room type by room type: what is open, booked and on
-// hold. The team (admin panel) and the stay's owner (owner portal) change it the same way:
-// pick nights, then close them, reopen them or set how many rooms we may sell.
+// The stay's calendar, made simple (like Airbnb's): one month, each night says "Open", "2 left",
+// "Full" or "Blocked". Tap a night, or two nights for a range, and a small panel opens: switch
+// the nights between Open and Blocked, and set how many rooms of each type we may sell. The team
+// (admin panel) and the stay's owner (owner portal) use the same calendar.
 
 const CALLS = {
   admin: {
@@ -22,93 +24,211 @@ const CALLS = {
 };
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const LABEL = 'block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1';
-const INPUT = 'w-full px-3 py-2 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-black transition-colors text-black';
 const STATUS = { booked: 'Request', confirmed: 'Confirmed', completed: 'Stayed' };
-
-const STATE_STYLE = {
-  closed: 'bg-gray-900 text-white border-gray-900',
-  full: 'bg-red-50 text-red-700 border-red-100',
-  partly: 'bg-yellow-50 text-black border-yellow-200',
-  open: 'bg-white text-black border-gray-200 hover:border-black'
-};
+const GREEN = '#153221';
+// Blocked nights are striped grey, as on Airbnb.
+const STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, #f3f4f6 0 6px, #e5e7eb 6px 8px)' };
 
 // Monday-first position of the month's first day.
 const leadingBlanks = (month) => (new Date(`${month}-01T00:00:00Z`).getUTCDay() + 6) % 7;
-const unitOf = (day, unitId) => day.units.find((u) => String(u.id) === String(unitId)) || day.units[0];
 
-const stateOf = (day, unit) => {
-  if (day.closed || unit.open === 0) return 'closed';
-  if (unit.free === 0) return 'full';
-  if (unit.booked + unit.held > 0 || unit.open < unit.total) return 'partly';
-  return 'open';
+// One night, all room types together.
+const nightOf = (day) => {
+  const total = day.units.reduce((sum, u) => sum + u.total, 0);
+  const free = day.units.reduce((sum, u) => sum + u.free, 0);
+  const booked = day.units.reduce((sum, u) => sum + u.booked + u.held, 0);
+  const blocked = day.closed || day.units.every((u) => u.open === 0);
+  let state = 'open';
+  if (blocked) state = 'blocked';
+  else if (free === 0) state = 'full';
+  else if (free < total) state = 'some';
+  const text = { blocked: 'Blocked', full: 'Full', some: `${free} left`, open: 'Open' }[state];
+  return { state, text, free, total, booked };
 };
 
-const cellText = (day, unit, state) => {
-  if (state === 'closed') return 'Closed';
-  if (state === 'full') return 'Full';
-  return `${unit.free} free`;
+// The rooms of one type we may sell on the chosen nights: the same on all of them, or `total`.
+const startingRooms = (days, unit) => {
+  const counts = new Set(days.filter((d) => !d.closed).map((d) => (d.units.find((u) => String(u.id) === String(unit.id)) || d.units[0]).open));
+  return counts.size === 1 ? [...counts][0] : unit.totalRooms;
+};
+
+const Stepper = ({ label, value, max, onChange, id }) => (
+  <div className="flex items-center justify-between gap-3 py-3">
+    <div className="min-w-0">
+      <p id={id} className="font-medium text-black">{label}</p>
+      <p className="text-xs text-gray-500">{value === 0 ? 'None sold: this room type is closed' : `${value} of ${plural(max, 'room')} open`}</p>
+    </div>
+    <div className="flex shrink-0 items-center gap-3" role="group" aria-labelledby={id}>
+      <button type="button" onClick={() => onChange(Math.max(0, value - 1))} disabled={value <= 0} aria-label={`One room less: ${label}`} className="grid h-9 w-9 place-items-center rounded-full border border-gray-300 text-black transition-colors hover:border-black disabled:opacity-30">
+        <Minus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+      </button>
+      <span className="w-6 text-center text-lg font-semibold text-black" aria-live="polite">{value}</span>
+      <button type="button" onClick={() => onChange(Math.min(max, value + 1))} disabled={value >= max} aria-label={`One room more: ${label}`} className="grid h-9 w-9 place-items-center rounded-full border border-gray-300 text-black transition-colors hover:border-black disabled:opacity-30">
+        <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+      </button>
+    </div>
+  </div>
+);
+
+// The panel for the chosen nights: Open / Blocked, rooms per type, Save.
+const NightsPanel = ({ range, days, units, saving, onSave, onClose }) => {
+  const hasRoomTypes = units.length > 0 && units[0].id !== null;
+  const nights = daysInRange(range.from, range.to).length;
+  const allBlocked = days.length > 0 && days.every((d) => nightOf(d).state === 'blocked');
+  const booked = days.reduce((sum, d) => sum + nightOf(d).booked, 0);
+  const starting = Object.fromEntries(units.map((u) => [String(u.id), startingRooms(days, u)]));
+  const [mode, setMode] = useState(allBlocked ? 'blocked' : 'open');
+  const [rooms, setRooms] = useState(starting);
+
+  const save = () => onSave({ mode, rooms, starting, allBlocked, anyBlocked: days.some((d) => d.closed) });
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-lg font-semibold text-black">{range.from === range.to ? formatDate(range.from, { weekday: 'short' }) : formatDateRange(range.from, range.to)}</p>
+          <p className="text-sm text-gray-500">{plural(nights, 'night')}</p>
+        </div>
+        <button type="button" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full text-gray-500 hover:bg-gray-100 hover:text-black" aria-label="Close without saving">
+          <X className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 rounded-xl bg-gray-100 p-1" role="radiogroup" aria-label="These nights are">
+        {[['open', 'Open'], ['blocked', 'Blocked']].map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={mode === value}
+            onClick={() => setMode(value)}
+            className={`rounded-lg py-2.5 text-sm font-semibold transition-colors ${mode === value ? 'bg-white text-black shadow-sm' : 'text-gray-500 hover:text-black'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="-mt-2 text-sm text-gray-600">
+        {mode === 'blocked'
+          ? 'Guests can’t book these nights. Use it when you are full with your own guests, or closed.'
+          : 'Guests can book these nights. Lower the rooms if some are taken by your own guests or under repair.'}
+      </p>
+
+      {mode === 'open' && (
+        <div className="divide-y divide-gray-100 border-y border-gray-100">
+          {units.map((u, i) => (
+            <Stepper
+              key={String(u.id)}
+              id={`rooms-label-${i}`}
+              label={hasRoomTypes ? u.name : 'Rooms'}
+              value={rooms[String(u.id)]}
+              max={u.totalRooms}
+              onChange={(value) => setRooms((current) => ({ ...current, [String(u.id)]: value }))}
+            />
+          ))}
+        </div>
+      )}
+
+      {booked > 0 && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Guests already have {plural(booked, 'room')} on these nights. Their bookings stay on whatever you choose here.
+        </p>
+      )}
+
+      <button
+        type="button"
+        onClick={save}
+        disabled={saving}
+        className="flex h-12 w-full items-center justify-center rounded-xl bg-[#153221] text-base font-semibold text-white transition-colors hover:bg-[#1f4a31] disabled:opacity-60"
+      >
+        {saving ? 'Saving…' : 'Save'}
+      </button>
+    </div>
+  );
 };
 
 const StayCalendarEditor = ({ stayId, audience = 'admin', onChanged }) => {
   const calls = CALLS[audience];
   const today = todayInput();
-  const [month, setMonth] = useState(today.slice(0, 7));
+  const thisMonth = today.slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
   const { data, loading, error, reload } = useAsync(stayId ? [stayId, month] : null, calls.load);
-  const [unitPick, setUnitPick] = useState(null);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [rooms, setRooms] = useState('');
+  const [range, setRange] = useState(null); // { from, to } nights, both included
+  const [sheetOpen, setSheetOpen] = useState(false); // phones: the panel, over the calendar
   const [saving, setSaving] = useState(false);
   const [clashes, setClashes] = useState([]);
   const [checkedNow, setCheckedNow] = useState(null);
 
+  // On phones the bar (and then the panel) sits at the bottom: keep the chat buttons out of its way.
+  useEffect(() => {
+    if (!range || !window.matchMedia('(max-width: 1023.98px)').matches) return undefined;
+    document.body.dataset.modal = 'open';
+    return () => { delete document.body.dataset.modal; };
+  }, [range]);
+
   if (error && !data) {
     return (
-      <div className="text-center py-10">
-        <p className="text-gray-600 mb-4">The calendar could not be loaded.</p>
-        <button type="button" onClick={reload} className="px-5 py-2 border border-gray-300 rounded-lg text-sm font-bold hover:bg-gray-50">Try again</button>
+      <div className="py-10 text-center">
+        <p className="mb-4 text-gray-600">The calendar could not be loaded.</p>
+        <button type="button" onClick={reload} className="rounded-lg border border-gray-300 px-5 py-2 text-sm font-bold hover:bg-gray-50">Try again</button>
       </div>
     );
   }
-  if (!data) return <div className="py-16 text-center text-gray-400 text-sm" role="status">Loading the calendar…</div>;
+  if (!data) return <div className="py-16 text-center text-sm text-gray-400" role="status">Loading the calendar…</div>;
 
   const units = data.stay?.rooms || [];
-  const hasRoomTypes = units.length > 0 && units[0].id !== null;
-  const unit = units.find((u) => String(u.id) === String(unitPick)) || units[0];
   const updatedAt = checkedNow || data.stay?.availabilityUpdatedAt || data.availabilityUpdatedAt;
   const updatedBy = checkedNow ? audience : data.stay?.availabilityUpdatedBy;
   const shownMonth = data.month || month;
   const days = data.days || [];
-  const last = to || from;
-  const selected = (date) => Boolean(from) && date >= from && date <= last;
-  const nights = from ? daysInRange(from, last).length : 0;
+  const inRange = (date) => Boolean(range) && date >= range.from && date <= range.to;
+  const chosenDays = days.filter((d) => inRange(d.date));
 
-  const pick = (date) => {
+  // Tap a night: it is chosen. Tap a later night: the nights in between too. Tap again: start over.
+  const tap = (date) => {
     setClashes([]);
-    if (!from || from !== last || date < from) {
-      setFrom(date);
-      setTo(date);
-      return;
-    }
-    setTo(date);
+    setSheetOpen(false);
+    if (range && range.from === range.to && date === range.from) return setRange(null);
+    if (range && range.from === range.to && date > range.from) return setRange({ from: range.from, to: date });
+    return setRange({ from: date, to: date });
   };
 
-  const save = async (change) => {
-    if (!from) {
-      toast.error('Choose the nights first: tap the first night, then the last night.');
-      return;
+  const send = async (change) => {
+    const { data: result } = await calls.change(stayId, { from: range.from, to: range.to, ...change });
+    return result;
+  };
+
+  const save = async ({ mode, rooms, starting, allBlocked, anyBlocked }) => {
+    const changes = [];
+    if (mode === 'blocked') {
+      if (!allBlocked) changes.push({ close: true });
+    } else {
+      if (anyBlocked) changes.push({ close: false });
+      for (const unit of units) {
+        const key = String(unit.id);
+        if (rooms[key] !== starting[key] || allBlocked) {
+          changes.push({ roomType: unit.id ?? undefined, rooms: rooms[key] === unit.totalRooms ? null : rooms[key] });
+        }
+      }
     }
-    if (last < from) {
-      toast.error('The last night must be on or after the first.');
+    if (!changes.length) {
+      toast.success('Nothing to change: these nights are already like that.');
+      setRange(null);
+      setSheetOpen(false);
       return;
     }
     setSaving(true);
     try {
-      const { data: result } = await calls.change(stayId, { from, to: last, ...change });
-      setClashes(result.clashes || []);
-      toast.success(result.message || 'Calendar saved');
+      let found = [];
+      for (const change of changes) {
+        const result = await send(change);
+        found = [...found, ...(result.clashes || [])];
+      }
+      setClashes(found);
+      toast.success(found.length ? 'Saved. Some nights already have confirmed guests: their bookings stay on.' : 'Calendar saved');
       setCheckedNow(new Date().toISOString());
+      setRange(null);
+      setSheetOpen(false);
       reload();
       onChanged?.();
     } catch (err) {
@@ -117,8 +237,6 @@ const StayCalendarEditor = ({ stayId, audience = 'admin', onChanged }) => {
       setSaving(false);
     }
   };
-
-  const setRoomsOpen = (count) => save({ roomType: unit.id ?? undefined, rooms: count });
 
   const confirm = async () => {
     setSaving(true);
@@ -134,150 +252,162 @@ const StayCalendarEditor = ({ stayId, audience = 'admin', onChanged }) => {
     }
   };
 
-  const roomsValue = rooms === '' ? '' : Math.min(Number(rooms), unit.totalRooms);
-  const thisMonth = today.slice(0, 7);
+  const panel = range && (
+    <NightsPanel
+      key={`${range.from}|${range.to}|${shownMonth}`}
+      range={range}
+      days={chosenDays}
+      units={units}
+      saving={saving}
+      onSave={save}
+      onClose={() => { setRange(null); setSheetOpen(false); }}
+    />
+  );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50 border border-gray-100 rounded-xl p-4">
+    <div className={`space-y-6 ${range ? 'pb-24 lg:pb-0' : ''}`}>
+      <div className="flex flex-col gap-3 rounded-xl border border-gray-100 bg-gray-50 p-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-gray-600">
           {updatedAt
-            ? <>Last updated <strong className="text-black">{timeAgo(updatedAt)}</strong>{updatedBy ? ` by ${updatedBy === audience ? 'you' : updatedBy === 'owner' ? 'the owner' : 'the Travollet team'}` : ''}. Guests see when it was last checked.</>
+            ? <>Last updated <strong className="text-black">{timeAgo(updatedAt)}</strong>{updatedBy ? ` by ${updatedBy === audience ? 'you' : updatedBy === 'owner' ? 'the owner' : 'the Travollet team'}` : ''}. Guests see this, so check it every week.</>
             : 'Not checked yet. Guests see when the calendar was last checked.'}
         </p>
-        <button type="button" onClick={confirm} disabled={saving} className="shrink-0 px-4 py-2 bg-black text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-gold hover:text-black transition-colors disabled:opacity-50">
-          Mark as checked today
+        <button
+          type="button"
+          onClick={confirm}
+          disabled={saving}
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full border border-[#153221] px-4 py-2 text-sm font-semibold text-[#153221] transition-colors hover:bg-[#153221] hover:text-white disabled:opacity-50"
+        >
+          <CalendarCheck className="h-4 w-4" strokeWidth={2} aria-hidden="true" /> My calendar is up to date
         </button>
       </div>
 
-      {hasRoomTypes && (
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Room type">
-          {units.map((u) => (
-            <button
-              key={u.id}
-              type="button"
-              aria-pressed={String(u.id) === String(unit.id)}
-              onClick={() => { setUnitPick(u.id); setRooms(''); setClashes([]); }}
-              className={`px-4 py-2 rounded-full text-sm font-medium border transition-colors ${String(u.id) === String(unit.id) ? 'bg-black text-white border-black' : 'bg-white text-gray-700 border-gray-200 hover:border-black'}`}
-            >
-              {u.name} <span className="opacity-60">({u.totalRooms})</span>
+      <div className="lg:flex lg:items-start lg:gap-8">
+        <div className="min-w-0 flex-1">
+          <p className="mb-4 text-sm text-gray-600">Tap a date to block it or change the rooms. Tap two dates to change all the nights in between.</p>
+          <div className="mb-4 flex items-center justify-between">
+            <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} disabled={month <= thisMonth} className="grid h-10 w-10 place-items-center rounded-full border border-gray-200 text-black transition-colors hover:border-black disabled:opacity-30" aria-label="Previous month">
+              <ChevronLeft className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
             </button>
-          ))}
+            <h3 className="text-lg font-semibold text-black" aria-live="polite">{monthLabel(month)}</h3>
+            <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} disabled={month >= shiftMonth(thisMonth, 18)} className="grid h-10 w-10 place-items-center rounded-full border border-gray-200 text-black transition-colors hover:border-black disabled:opacity-30" aria-label="Next month">
+              <ChevronRight className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className={`grid grid-cols-7 gap-1 transition-opacity sm:gap-1.5 ${loading ? 'opacity-50' : ''}`}>
+            {WEEKDAYS.map((d) => <div key={d} className="pb-1 text-center text-xs font-medium text-gray-500" aria-hidden="true">{d}</div>)}
+            {Array.from({ length: leadingBlanks(shownMonth) }, (_, i) => <div key={`blank-${i}`} aria-hidden="true" />)}
+            {days.map((day) => {
+              const night = nightOf(day);
+              const chosen = inRange(day.date);
+              const edge = chosen && (day.date === range.from || day.date === range.to);
+              let look = 'border-gray-200 bg-white text-black hover:border-black';
+              if (night.state === 'full') look = 'border-gray-200 bg-gray-100 text-gray-700 hover:border-black';
+              if (night.state === 'blocked') look = 'border-gray-200 text-gray-500 hover:border-black';
+              if (chosen) look = edge ? 'border-transparent text-white' : 'border-transparent text-black';
+              const label = `${formatDate(day.date, { weekday: 'long', year: undefined })}: ${night.text}${night.booked ? `, ${plural(night.booked, 'room')} booked` : ''}`;
+              return (
+                <button
+                  key={day.date}
+                  type="button"
+                  disabled={day.past}
+                  onClick={() => tap(day.date)}
+                  aria-pressed={chosen}
+                  aria-label={label}
+                  title={label}
+                  className={`flex aspect-square min-h-[46px] flex-col justify-between rounded-xl border p-1.5 text-left transition-colors sm:aspect-auto sm:min-h-[76px] sm:p-2 ${day.past ? 'cursor-not-allowed border-transparent text-gray-300' : `cursor-pointer ${look}`}`}
+                  style={day.past ? undefined : {
+                    ...(night.state === 'blocked' && !chosen ? STRIPES : {}),
+                    ...(chosen ? { backgroundColor: edge ? GREEN : '#e3ebe6' } : {})
+                  }}
+                >
+                  <span className={`text-sm font-semibold leading-none sm:text-base ${night.state === 'blocked' && !chosen && !day.past ? 'line-through' : ''} ${day.date === today ? 'underline underline-offset-4' : ''}`}>
+                    {Number(day.date.slice(8, 10))}
+                  </span>
+                  {!day.past && (
+                    <span className={`text-[10px] font-medium leading-tight sm:text-xs ${!chosen && night.state === 'open' ? 'text-green-700' : ''} ${!chosen && night.state === 'some' ? 'text-amber-700' : ''}`}>
+                      {night.text}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-gray-600" aria-label="What the dates show">
+            <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-300 bg-white" aria-hidden="true" /> <span className="font-medium text-green-700">Open</span>: all rooms free</li>
+            <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-300 bg-white" aria-hidden="true" /> <span className="font-medium text-amber-700">2 left</span>: some rooms booked</li>
+            <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-200 bg-gray-100" aria-hidden="true" /> Full</li>
+            <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-200" style={STRIPES} aria-hidden="true" /> Blocked: guests can&apos;t book</li>
+          </ul>
+
+          {clashes.length > 0 && (
+            <div className="mt-5 rounded-xl border border-red-100 bg-red-50 p-4 text-sm text-red-800" role="alert">
+              <p className="mb-2 font-semibold">These nights have more confirmed rooms than are now open:</p>
+              <ul className="space-y-1">
+                {clashes.slice(0, 8).map((c) => (
+                  <li key={`${c.date}-${c.roomType || ''}`}>{formatDate(c.date, { weekday: 'short' })}{c.roomType ? ` (${c.roomType})` : ''}: {plural(c.booked, 'room')} booked, {c.open} open</li>
+                ))}
+                {clashes.length > 8 && <li>…and {plural(clashes.length - 8, 'more night')}</li>}
+              </ul>
+              <p className="mt-2">Those bookings stay on. {audience === 'owner' ? 'We will call you about them.' : 'Call the owner, or move these guests.'}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Laptops: the panel beside the month. Phones: it slides up from the bottom. */}
+        <aside className="hidden w-80 shrink-0 rounded-2xl border border-gray-200 p-5 lg:sticky lg:top-28 lg:block">
+          {panel || (
+            <div className="py-6 text-center text-sm text-gray-500">
+              <CalendarCheck className="mx-auto mb-3 h-8 w-8 text-gray-300" strokeWidth={1.5} aria-hidden="true" />
+              Tap a date in the calendar to open or block it, or to change how many rooms we may sell.
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Phones: the chosen nights in a bar at the bottom (more dates can still be tapped), and
+          the panel once they tap Change. */}
+      {range && !sheetOpen && (
+        <div className="fixed inset-x-0 bottom-0 z-[10000] border-t border-gray-200 bg-white px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.25)] lg:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate font-semibold text-black">{range.from === range.to ? formatDate(range.from, { weekday: 'short', year: undefined }) : formatDateRange(range.from, range.to)}</p>
+              <p className="text-xs text-gray-500">{range.from === range.to ? 'Tap another date to add more nights' : plural(daysInRange(range.from, range.to).length, 'night')}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button type="button" onClick={() => setRange(null)} className="px-2 py-2 text-sm font-medium text-gray-600 underline underline-offset-4">Clear</button>
+              <button type="button" onClick={() => setSheetOpen(true)} className="rounded-xl bg-[#153221] px-5 py-2.5 text-sm font-semibold text-white">Change</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {range && sheetOpen && (
+        <div className="fixed inset-0 z-[10000] flex items-end bg-black/30 lg:hidden" onClick={() => setSheetOpen(false)}>
+          <div
+            role="dialog"
+            aria-label="Change these nights"
+            className="max-h-[85svh] w-full overflow-y-auto rounded-t-3xl bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl animate-fade-in-up"
+            onClick={(event) => event.stopPropagation()}
+            data-lenis-prevent
+          >
+            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-gray-300" aria-hidden="true" />
+            {panel}
+          </div>
         </div>
       )}
 
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} disabled={month <= thisMonth} className="px-3 py-2 rounded-lg text-sm font-bold hover:bg-gray-100 disabled:opacity-30" aria-label="Previous month">←</button>
-          <h3 className="font-bold text-black" aria-live="polite">{monthLabel(month)}</h3>
-          <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} disabled={month >= shiftMonth(thisMonth, 18)} className="px-3 py-2 rounded-lg text-sm font-bold hover:bg-gray-100 disabled:opacity-30" aria-label="Next month">→</button>
-        </div>
-        <div className={`grid grid-cols-7 gap-1 sm:gap-1.5 transition-opacity ${loading ? 'opacity-50' : ''}`}>
-          {WEEKDAYS.map((d) => <div key={d} className="text-center text-[10px] font-bold text-gray-400 uppercase tracking-wider pb-1" aria-hidden="true">{d}</div>)}
-          {Array.from({ length: leadingBlanks(shownMonth) }, (_, i) => <div key={`blank-${i}`} aria-hidden="true" />)}
-          {days.map((day) => {
-            const u = unitOf(day, unit.id);
-            const state = stateOf(day, u);
-            const used = u.booked + u.held;
-            const over = u.booked > u.open;
-            const text = cellText(day, u, state);
-            const label = `${formatDate(day.date, { weekday: 'short', year: undefined })}: ${text}${day.closed ? '' : `, ${u.open} of ${u.total} rooms open`}${used ? `, ${u.booked} booked${u.held ? `, ${u.held} on hold` : ''}` : ''}${over ? ', more booked than open' : ''}`;
-            return (
-              <button
-                key={day.date}
-                type="button"
-                disabled={day.past}
-                onClick={() => pick(day.date)}
-                aria-pressed={selected(day.date)}
-                aria-label={label}
-                title={label}
-                className={`relative min-h-[52px] sm:min-h-[64px] rounded-lg border p-1 sm:p-1.5 text-left flex flex-col justify-between transition-colors ${STATE_STYLE[state]} ${day.past ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'} ${selected(day.date) ? 'ring-2 ring-gold ring-offset-1' : ''}`}
-              >
-                <span className="text-xs font-bold leading-none">{Number(day.date.slice(8, 10))}</span>
-                <span className="text-[10px] sm:text-[11px] leading-tight font-medium">{text}</span>
-                {used > 0 && state !== 'closed' && <span className="hidden sm:block text-[10px] leading-tight opacity-70">{u.booked} booked{u.held ? ` · ${u.held} held` : ''}</span>}
-                {u.custom && !day.closed && <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-gold" aria-hidden="true" />}
-                {over && <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center" aria-hidden="true">!</span>}
-              </button>
-            );
-          })}
-        </div>
-        <ul className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-xs text-gray-500" aria-label="What the colours mean">
-          <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border border-gray-300 bg-white" aria-hidden="true" /> All rooms free</li>
-          <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border border-yellow-200 bg-yellow-50" aria-hidden="true" /> Some booked or fewer open</li>
-          <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border border-red-100 bg-red-50" aria-hidden="true" /> Full</li>
-          <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-gray-900" aria-hidden="true" /> Closed</li>
-          <li className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-gold" aria-hidden="true" /> Fewer rooms than usual</li>
-        </ul>
-      </div>
-
-      <div className="border border-gray-200 rounded-xl p-4 sm:p-5 space-y-4">
-        <p className="text-sm text-gray-600">
-          Tap the first night, then the last night{hasRoomTypes ? `, for ${unit.name}` : ''}. Or type the dates:
-        </p>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor={`cal-from-${stayId}`} className={LABEL}>First night</label>
-            <input id={`cal-from-${stayId}`} type="date" min={today} value={from} onChange={(e) => { setFrom(e.target.value); if (!to || to < e.target.value) setTo(e.target.value); setClashes([]); }} className={INPUT} />
-          </div>
-          <div>
-            <label htmlFor={`cal-to-${stayId}`} className={LABEL}>Last night</label>
-            <input id={`cal-to-${stayId}`} type="date" min={from || today} value={to} onChange={(e) => { setTo(e.target.value); setClashes([]); }} className={INPUT} />
-          </div>
-        </div>
-        {from && (
-          <p className="text-sm font-medium text-black">
-            {from === last ? formatDate(from, { weekday: 'short' }) : formatDateRange(from, last)} · {plural(nights, 'night')}
-          </p>
-        )}
-
-        <div className="grid sm:grid-cols-2 gap-3">
-          <button type="button" onClick={() => save({ close: true })} disabled={saving || !from} className="py-2.5 bg-black text-white rounded-lg text-sm font-bold hover:bg-gray-800 transition-colors disabled:opacity-40">
-            {saving ? 'Saving…' : hasRoomTypes ? 'Close the whole stay' : 'Close these nights'}
-          </button>
-          <button type="button" onClick={() => save({ close: false })} disabled={saving || !from} className="py-2.5 border border-gray-300 rounded-lg text-sm font-bold text-black hover:bg-gray-50 transition-colors disabled:opacity-40">
-            Open these nights again
-          </button>
-        </div>
-
-        <div className="pt-4 border-t border-gray-100">
-          <label htmlFor={`cal-rooms-${stayId}`} className={LABEL}>{hasRoomTypes ? `${unit.name}: rooms we may sell` : 'Rooms we may sell'} (of {unit.totalRooms})</label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input id={`cal-rooms-${stayId}`} type="number" inputMode="numeric" min="0" max={unit.totalRooms} step="1" value={roomsValue} onChange={(e) => setRooms(e.target.value)} placeholder={`0 to ${unit.totalRooms}`} className={`${INPUT} sm:w-36`} />
-            <button type="button" onClick={() => (rooms === '' ? toast.error('How many rooms may we sell on these nights?') : setRoomsOpen(Number(rooms)))} disabled={saving || !from} className="px-4 py-2 bg-black text-white rounded-lg text-sm font-bold hover:bg-gray-800 transition-colors disabled:opacity-40">
-              Save rooms
-            </button>
-            <button type="button" onClick={() => setRoomsOpen(null)} disabled={saving || !from} className="px-4 py-2 border border-gray-300 rounded-lg text-sm font-bold text-black hover:bg-gray-50 transition-colors disabled:opacity-40">
-              Back to all {unit.totalRooms}
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-gray-400">For your own guests or repairs: we only sell the rooms you leave open. Set 0 to close just this room type.</p>
-        </div>
-
-        {clashes.length > 0 && (
-          <div className="bg-red-50 border border-red-100 rounded-lg p-4 text-sm text-red-800" role="alert">
-            <p className="font-bold mb-2">These nights have more confirmed rooms than are now open:</p>
-            <ul className="space-y-1">
-              {clashes.slice(0, 8).map((c) => (
-                <li key={`${c.date}-${c.roomType || ''}`}>{formatDate(c.date, { weekday: 'short' })}{c.roomType ? ` (${c.roomType})` : ''}: {plural(c.booked, 'room')} booked, {c.open} open</li>
-              ))}
-              {clashes.length > 8 && <li>…and {plural(clashes.length - 8, 'more night')}</li>}
-            </ul>
-            <p className="mt-2">Those bookings stay on. {audience === 'owner' ? 'We will call you about them.' : 'Call the owner, or move these guests.'}</p>
-          </div>
-        )}
-      </div>
-
       {audience === 'admin' && (
         <div>
-          <h3 className="font-bold text-sm text-black mb-2">Bookings and requests in {monthLabel(shownMonth)}</h3>
-          {(data.bookings || []).length === 0 ? <p className="text-xs text-gray-400 italic">None this month.</p> : (
-            <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg">
+          <h3 className="mb-2 text-sm font-bold text-black">Bookings and requests in {monthLabel(shownMonth)}</h3>
+          {(data.bookings || []).length === 0 ? <p className="text-xs italic text-gray-400">None this month.</p> : (
+            <ul className="divide-y divide-gray-100 rounded-lg border border-gray-100">
               {data.bookings.map((b) => (
                 <li key={b._id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                   <span className="font-medium text-black">{b.name || 'Guest'}</span>
                   <span className="text-gray-600">{formatDateRange(b.checkInDate, b.checkOutDate)} · {b.rooms}</span>
-                  <span className={`px-2 py-0.5 rounded text-xs font-bold ${b.status === 'booked' ? 'bg-yellow-50 text-yellow-800' : 'bg-green-50 text-green-700'}`}>{STATUS[b.status] || b.status}</span>
+                  <span className={`rounded px-2 py-0.5 text-xs font-bold ${b.status === 'booked' ? 'bg-yellow-50 text-yellow-800' : 'bg-green-50 text-green-700'}`}>{STATUS[b.status] || b.status}</span>
                 </li>
               ))}
             </ul>

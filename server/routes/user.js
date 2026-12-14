@@ -19,6 +19,11 @@ const { publicStay, publicActivity, publicVehicle } = require('../utils/catalog'
 const { withRatings } = require('../utils/reviews');
 const { getSettings, advanceFor } = require('../utils/settings');
 const { rateLimit } = require('../utils/rateLimit');
+const { roomUnits } = require('../utils/stayRates');
+const {
+  readWishes, rankStays, labelsOf, plainReason, PICKS
+} = require('../utils/stayFinder');
+const { aiPicks } = require('../utils/aiPicker');
 
 const router = express.Router();
 
@@ -143,6 +148,97 @@ router.get('/stays/:category', async (req, res) => {
   }
   res.json(result.sort((a, b) => Number(b.available) - Number(a.available)));
 });
+
+
+// "Find my stay": { budget (per night, for the group), guests, checkIn, checkOut (optional), wants:
+// ['pool', 'mountain_view', 'family', 'couple', 'quiet'] }. Our rules keep the stays that are free
+// and fit the group near the budget; an AI picks the best three and says why (plain reasons when
+// the AI is off or doesn't answer). Prices always come from our own rates.
+router.post(
+  '/find-my-stay',
+  rateLimit({
+    name: 'find-my-stay',
+    windowMs: 60 * 60 * 1000,
+    max: 30,
+    message: 'You have searched a lot in the last hour. Please try again a little later, or message us and we will help you choose.'
+  }),
+  async (req, res) => {
+    const body = req.body || {};
+    const wishes = readWishes(body);
+    const guests = parseGuestCount(body.guests ?? 2);
+    const dated = Boolean(body.checkIn || body.checkOut);
+    const dates = dated ? parseStayDates(body.checkIn, body.checkOut) : null;
+
+    const stays = await Stay.find({ isActive: true }).select('+coordinates').lean();
+    const rated = new Map((await withRatings('stay', stays.map((s) => ({ _id: s._id })))).map((r) => [String(r._id), r]));
+    const nights = dates ? nightsOf(dates.start, dates.end) : [];
+    const free = dates ? await freeRoomsByUnit(stays, dates.start, dates.end) : null;
+
+    const candidates = [];
+    for (const stay of stays) {
+      const { rating, reviewCount } = rated.get(String(stay._id)) || {};
+      const item = { ...publicStay(stay), rating, reviewCount };
+      if (dates) {
+        const best = roomOptions(stay, free[stay._id], nights, guests).find((option) => option.available);
+        if (!best) continue;
+        candidates.push({
+          item: {
+            ...item,
+            available: true,
+            roomsNeeded: best.roomsNeeded,
+            freeRooms: best.freeRooms,
+            quote: { total: best.total, nights: nights.length, rooms: best.roomsNeeded, roomTypeId: best.roomTypeId, roomTypeName: best.name }
+          },
+          nightly: Math.round(best.total / nights.length)
+        });
+      } else {
+        // Without dates: the cheapest room type that can hold the group, at its usual price.
+        const best = roomUnits(stay)
+          .map((unit) => ({ unit, rooms: Math.ceil(guests / unit.maxOccupancy) }))
+          .filter(({ unit, rooms }) => rooms <= unit.totalRooms)
+          .map(({ unit, rooms }) => ({ unit, rooms, nightly: (unit.pricePerNight || 0) * rooms }))
+          .sort((a, b) => a.nightly - b.nightly)[0];
+        if (!best || !best.nightly) continue;
+        candidates.push({ item: { ...item, roomsNeeded: best.rooms }, nightly: best.nightly });
+      }
+    }
+
+    const { ranked, shortlist, lowestNightly } = rankStays(candidates, wishes);
+    const count = Math.min(PICKS, shortlist.length);
+    const ai = await aiPicks({
+      wishes, guests, nights: nights.length, dated: Boolean(dates), shortlist, labels: labelsOf, count
+    });
+
+    // The AI's picks first, then our own order to make up three.
+    const chosen = ai ? ai.picks.map(({ index, reason }) => ({ entry: shortlist[index], reason })) : [];
+    for (const entry of shortlist) {
+      if (chosen.length >= count) break;
+      if (!chosen.some((pick) => pick.entry === entry)) chosen.push({ entry, reason: plainReason(entry, wishes, guests) });
+    }
+    const card = ({ entry, reason }) => ({
+      ...entry.item,
+      nightlyForGroup: entry.nightly,
+      overBudgetBy: entry.overBy,
+      matches: entry.matches,
+      reason
+    });
+    const picked = new Set(chosen.map(({ entry }) => entry));
+
+    res.json({
+      picks: chosen.map(card),
+      // A few more that also fit, for "see more".
+      more: ranked.filter((entry) => !picked.has(entry)).slice(0, 6).map((entry) => card({ entry, reason: plainReason(entry, wishes, guests) })),
+      byAi: Boolean(ai),
+      dated: Boolean(dates),
+      nights: nights.length,
+      guests,
+      budget: wishes.budget,
+      wants: wishes.preferences,
+      freeStays: candidates.length,
+      lowestNightly
+    });
+  }
+);
 
 
 // Lowest price and number of stays per category, for honest "from ₹…" labels.

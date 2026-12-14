@@ -154,7 +154,19 @@ const StayBookingCard = ({
               Request to Book
             </button>
             <Safe>Nothing is paid online. We confirm within {holdHours} hours.</Safe>
-            {inTrip && <p className="text-center text-sm"><Link to="/customize" className={textLink}>In your trip: continue planning</Link></p>}
+            <Or />
+            {inTrip ? (
+              <Link to="/customize" className={outlineButton}>
+                <Check className="h-5 w-5 text-green-600" strokeWidth={2.2} aria-hidden="true" /> In Your Trip: Continue
+              </Link>
+            ) : (
+              <button type="button" onClick={onAddToTrip} disabled={Boolean(availability && !availability.ok)} className={`${outlineButton} disabled:cursor-not-allowed disabled:opacity-40`}>
+                <PlaneTakeoff className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" /> Add to Your Trip
+              </button>
+            )}
+            <p className="text-center text-xs leading-relaxed text-gray-500">
+              Add to Your Trip: keep this stay, add sightseeing, a bike or cab and airport pickup, and send us one request for everything.
+            </p>
           </div>
         </>
       )}

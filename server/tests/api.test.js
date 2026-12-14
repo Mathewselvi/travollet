@@ -50,8 +50,15 @@ const SHORT_MAP_LINKS = {
   'https://maps.app.goo.gl/Elsewhere1': 'https://example.com/maps/@10.5,77.5,15z'
 };
 const realFetch = globalThis.fetch;
+// The AI services for "Find my stay" are answered here too: aiAnswer(url, request) decides the reply.
+const aiCalls = [];
+let aiAnswer = () => new Response('{}', { status: 500 });
 globalThis.fetch = async (address, options) => {
   const href = String(address);
+  if (href.startsWith('https://generativelanguage.googleapis.com/') || href.startsWith('https://api.anthropic.com/')) {
+    aiCalls.push({ href, headers: options.headers, body: JSON.parse(options.body) });
+    return aiAnswer(href, options);
+  }
   if (!href.startsWith('https://maps.app.goo.gl/')) return realFetch(address, options);
   const next = SHORT_MAP_LINKS[href];
   return next ? new Response(null, { status: 302, headers: { location: next } }) : new Response('Not found', { status: 404 });
@@ -1615,6 +1622,116 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
       require.cache[emailPath] = stand_in;
     }
   });
+
+  console.log('\nFind my stay');
+  {
+    const extra = await Stay.create([
+      { name: 'Infinity Pool Resort', category: 'premium', propertyType: 'resort', pricePerNight: 4000, maxOccupancy: 2, totalRooms: 4, location: 'Pothamedu', amenities: ['Infinity pool', 'Wifi'], view: 'Mountain and valley view', description: 'Peaceful rooms above the tea estates.', address: 'SECRET ADDRESS 42' },
+      { name: 'Family Villa', category: 'premium', propertyType: 'villa', pricePerNight: 5000, maxOccupancy: 6, totalRooms: 1, location: 'Chinnakanal', amenities: ['Kids play area', 'Bonfire'] },
+      { name: 'Luxury Palace', category: 'luxury', pricePerNight: 20000, maxOccupancy: 2, totalRooms: 2, location: 'Munnar', amenities: ['Pool'] },
+      { name: 'Closed Cottage', category: 'basic', propertyType: 'cottage', pricePerNight: 3000, maxOccupancy: 2, totalRooms: 1, location: 'Devikulam', amenities: ['Pool'], unavailableDates: [new Date(`${day(20)}T00:00:00Z`)] }
+    ]);
+    const find = (body) => call('POST', '/user/find-my-stay', body);
+    const search = { budget: 5000, guests: 2, checkIn: day(20), checkOut: day(22), wants: ['pool', 'mountain_view', 'not-a-wish'] };
+    const keys = ['AI_PROVIDER', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_MODEL'];
+    const before = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const setAi = (values) => { for (const k of keys) delete process.env[k]; Object.assign(process.env, values); };
+    try {
+      await test('without an AI key: free stays that fit, near the budget, best match first, plain reasons', async () => {
+        setAi({});
+        aiCalls.length = 0;
+        const r = await find(search);
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        assert.equal(aiCalls.length, 0, 'no AI call without a key');
+        assert.equal(r.data.byAi, false);
+        assert.deepEqual(r.data.wants, ['pool', 'mountain_view'], 'unknown wishes are dropped');
+        assert.equal(r.data.picks.length, 3);
+        assert.equal(r.data.picks[0].name, 'Infinity Pool Resort');
+        assert.deepEqual(r.data.picks[0].matches, ['pool', 'mountain_view']);
+        assert.equal(r.data.picks[0].nightlyForGroup, 4000);
+        assert.equal(r.data.picks[0].quote.total, 8000);
+        assert.match(r.data.picks[0].reason, /pool/);
+        const all = [...r.data.picks, ...r.data.more].map((s) => s.name);
+        assert.ok(!all.includes('Luxury Palace'), 'far over budget is left out');
+        assert.ok(!all.includes('Closed Cottage'), 'not free on the dates is left out');
+        assert.ok(!JSON.stringify(r.data).includes('SECRET ADDRESS'), 'private details stay private');
+      });
+      await test('a group of 5: only stays with enough rooms within budget', async () => {
+        const r = await find({ ...search, guests: 5, wants: ['family'] });
+        const names = [...r.data.picks, ...r.data.more].map((s) => s.name);
+        assert.equal(r.data.picks[0].name, 'Family Villa');
+        assert.ok(names.includes('Budget Inn'), '2 rooms of 4 at ₹2,400 a night');
+        assert.ok(!names.includes('Tea Valley Homestay'), '3 rooms at ₹7,500 is too far over ₹5,000');
+        assert.equal(r.data.picks.find((s) => s.name === 'Budget Inn').roomsNeeded, 2);
+      });
+      await test('with Gemini: its picks and reasons, checked; only public facts are sent; key in a header', async () => {
+        setAi({ GEMINI_API_KEY: 'test-gemini-key' });
+        aiCalls.length = 0;
+        aiAnswer = () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ picks: [
+          { id: 'S2', reason: 'Room to spread out and well within your budget.' },
+          { id: 'S99', reason: 'Not a stay we offered at all.' },
+          { id: 'S2', reason: 'Same stay twice should be ignored.' },
+          { id: 'S1', reason: 'Infinity pool and mountain views, inside your budget.' }
+        ] }) }] } }] });
+        const r = await find(search);
+        assert.equal(r.status, 200);
+        assert.equal(r.data.byAi, true);
+        assert.equal(aiCalls.length, 1);
+        const sent = aiCalls[0];
+        assert.ok(sent.href.includes('/models/gemini-3.5-flash-lite:generateContent'));
+        assert.ok(!sent.href.includes('test-gemini-key'), 'the key is not in the address');
+        assert.equal(sent.headers['x-goog-api-key'], 'test-gemini-key');
+        const prompt = JSON.stringify(sent.body);
+        assert.ok(!prompt.includes('SECRET ADDRESS') && !prompt.includes('Infinity Pool Resort'), 'no private details or names');
+        assert.ok(prompt.includes('budget ₹5000'));
+        assert.equal(r.data.picks[1].name, 'Infinity Pool Resort');
+        assert.equal(r.data.picks[1].reason, 'Infinity pool and mountain views, inside your budget.');
+        assert.equal(r.data.picks[0].reason, 'Room to spread out and well within your budget.');
+        assert.equal(r.data.picks.length, 3, 'made up to three from our own order');
+      });
+      await test('AI down or answering nonsense: still three picks with plain reasons', async () => {
+        aiAnswer = () => new Response('quota exceeded', { status: 429 });
+        let r = await find(search);
+        assert.equal(r.status, 200); assert.equal(r.data.byAi, false); assert.equal(r.data.picks[0].name, 'Infinity Pool Resort');
+        aiAnswer = () => Response.json({ candidates: [{ content: { parts: [{ text: 'I think S1 is nice' }] } }] });
+        r = await find(search);
+        assert.equal(r.data.byAi, false); assert.equal(r.data.picks.length, 3);
+      });
+      await test('with Claude chosen: its answer is used, code fences and all', async () => {
+        setAi({ AI_PROVIDER: 'claude', ANTHROPIC_API_KEY: 'test-claude-key', GEMINI_API_KEY: 'test-gemini-key' });
+        aiCalls.length = 0;
+        aiAnswer = () => Response.json({ content: [{ type: 'text', text: '```json\n{"picks":[{"id":"S1","reason":"The pool and the views you asked for."}]}\n```' }] });
+        const r = await find(search);
+        assert.equal(r.data.byAi, true);
+        assert.ok(aiCalls[0].href.startsWith('https://api.anthropic.com/v1/messages'));
+        assert.equal(aiCalls[0].body.model, 'claude-haiku-5-5');
+        assert.equal(aiCalls[0].headers['x-api-key'], 'test-claude-key');
+        assert.equal(r.data.picks[0].reason, 'The pool and the views you asked for.');
+        setAi({ AI_PROVIDER: 'off', GEMINI_API_KEY: 'test-gemini-key' });
+        aiCalls.length = 0;
+        assert.equal((await find(search)).data.byAi, false);
+        assert.equal(aiCalls.length, 0, 'AI_PROVIDER=off turns it off');
+      });
+      await test('without dates: usual prices, nothing marked as booked', async () => {
+        const r = await find({ budget: 4500, guests: 2, wants: ['quiet'] });
+        assert.equal(r.status, 200);
+        assert.equal(r.data.dated, false);
+        assert.ok(r.data.picks.length >= 1);
+        assert.ok(r.data.picks.every((s) => s.quote === undefined));
+      });
+      await test('bad searches get a clear message', async () => {
+        assert.equal((await find({ ...search, budget: 100 })).status, 400);
+        assert.match((await find({ ...search, budget: 'abc' })).data.message, /budget/);
+        assert.equal((await find({ ...search, guests: 0 })).status, 400);
+        assert.equal((await find({ ...search, checkIn: day(22), checkOut: day(20) })).status, 400);
+        const none = await find({ ...search, budget: 500 });
+        assert.equal(none.status, 200); assert.equal(none.data.picks.length, 0); assert.equal(none.data.lowestNightly, 1200);
+      });
+    } finally {
+      setAi(Object.fromEntries(Object.entries(before).filter(([, v]) => v !== undefined)));
+      await Stay.deleteMany({ _id: { $in: extra.map((s) => s._id) } });
+    }
+  }
 
   console.log('\nErrors');
   await test('bad JSON → 400, unknown API route → 404 JSON', async () => {

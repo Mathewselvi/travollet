@@ -1,49 +1,16 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, ChevronDown, Search, Users } from 'lucide-react';
+import { ChevronDown, Search, Users } from 'lucide-react';
+import DateField from './DateField';
+import {
+  FIELD_ICON, LINE_BEFORE, LINE_BEFORE_MD, fieldBox, fieldInput, fieldLabel
+} from './searchFieldStyles';
 import { addDaysInput, nightsBetween, todayInput } from '../utils/format';
 import { toast } from '../utils/toast';
 
 const MAX_SEARCH_GUESTS = 20;
 const MAX_NIGHTS = 30;
 const GUEST_OPTIONS = Array.from({ length: MAX_SEARCH_GUESTS }, (_, i) => i + 1);
-
-// One field of the home search card: an icon, then the label above the value. On laptops the
-// fields sit in one row, split by short vertical lines. The tap area is the whole field.
-const fieldBox = (extra) => `relative flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors has-[:focus-visible]:bg-black/[0.04] lg:px-5 ${extra}`;
-// The short line on a field's left (written out in full so the stylesheet includes it).
-const LINE_BEFORE = "before:absolute before:left-0 before:top-1/2 before:h-9 before:w-px before:-translate-y-1/2 before:bg-[#e4dfd7] before:content-['']";
-const LINE_BEFORE_MD = "md:before:absolute md:before:left-0 md:before:top-1/2 md:before:h-9 md:before:w-px md:before:-translate-y-1/2 md:before:bg-[#e4dfd7] md:before:content-['']";
-// On the narrowest phones (under 360px) the icons step aside so a chosen date fits beside its
-// neighbour in full.
-const FIELD_ICON = 'hidden h-5 w-5 shrink-0 text-[#1b1f1c] min-[360px]:block';
-const fieldLabel = 'block text-[13px] font-medium leading-tight text-[#202322] lg:text-xs lg:font-normal lg:text-[#7d7f7f]';
-const fieldInput = 'bare-field block h-8 w-full border-0 p-0 text-base font-medium text-[#141414] focus:outline-none lg:h-7 lg:text-[15px]';
-
-const DateField = ({ id, label, value, min, onChange, extra = '' }) => (
-  <div className={fieldBox(extra)}>
-    <Calendar className={FIELD_ICON} strokeWidth={1.7} aria-hidden="true" />
-    <div className="min-w-0 flex-1">
-      <label htmlFor={id} className={fieldLabel}>{label}</label>
-      <div className="relative">
-        <input
-          id={id}
-          type="date"
-          min={min}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className={`peer date-field ${fieldInput} ${value ? '' : 'date-empty'}`}
-          required
-        />
-        {!value && (
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 flex items-center text-[15px] text-[#6b6d6f] peer-focus:hidden lg:text-[#1b1b1b]">
-            dd/mm/yyyy
-          </span>
-        )}
-      </div>
-    </div>
-  </div>
-);
 
 // Check-in, check-out and travellers: the one question every visitor answers first. Opens the
 // results page with matching packages, "build your own trip", and single stays, experiences

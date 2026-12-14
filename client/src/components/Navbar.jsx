@@ -10,8 +10,6 @@ import { homePath } from '../utils/authRedirect';
 const PHOTO_HERO = [/^\/$/, /^\/packages$/, /^\/destinations(\/[^/]+)?$/, /^\/experiences$/, /^\/gallery$/,
   /^\/customize$/, /^\/category\/[^/]+$/, /^\/stays(\/[^/]+)?$/, /^\/vehicles$/, /^\/transport\/[^/]+$/, /^\/activity\/[^/]+$/, /^\/about$/, /^\/contact$/, /^\/faq$/,
   /^\/privacy$/, /^\/terms$/, /^\/cancellation-policy$/, /^\/search$/];
-// Sign-in pages: photo on the left half (large screens), white form on the right.
-const SPLIT = [/^\/login$/, /^\/register$/, /^\/forgot-password$/, /^\/reset-password\/[^/]+$/, /^\/verify-email\/[^/]+$/];
 
 const LINKS = [
   { to: '/', label: 'Home' },
@@ -33,8 +31,8 @@ const Navbar = () => {
   // The menu closes by itself when the page changes.
   const isMenuOpen = menuPath === pathname;
   const overPhoto = !isScrolled && PHOTO_HERO.some((pattern) => pattern.test(pathname));
-  const split = !isScrolled && !overPhoto && SPLIT.some((pattern) => pattern.test(pathname));
-  // On every other page the bar is white from the start, so the links never disappear.
+  // On every other page (sign-in pages too, whose photo is only on the left half) the bar is
+  // white from the start, so the links are all one colour and never disappear.
   const light = overPhoto;
   // The home page shows the logo larger, lined up with the headline below it.
   const homeTop = overPhoto && pathname === '/';
@@ -73,9 +71,6 @@ const Navbar = () => {
   } else if (overPhoto) {
     barClass = 'bg-transparent';
     logoClass = 'h-40 -mt-3 brightness-0 invert';
-  } else if (split) {
-    barClass = 'bg-white shadow-md lg:bg-transparent lg:shadow-none';
-    logoClass = 'h-20 -mt-3 lg:h-40 lg:brightness-0 lg:invert';
   }
   // Keeps the links and the menu button level with the middle of the larger home logo.
   const level = homeTop ? '-mt-[29px]' : '';
