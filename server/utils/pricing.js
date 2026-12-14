@@ -264,9 +264,12 @@ const calculateTripPricing = async ({
 
     const occupancy = unit.maxOccupancy;
     const minRooms = Math.ceil(guests / occupancy);
-    rooms = numberOfRooms === undefined || numberOfRooms === null || numberOfRooms === ''
+    rooms = numberOfRooms === undefined || numberOfRooms === null || numberOfRooms === '' || unit.whole
       ? minRooms
       : parseRoomCount(numberOfRooms);
+    if (unit.whole && guests > occupancy) {
+      throw new BookingInputError(`${name} as a full property takes up to ${occupancy} guests. Please choose rooms for a bigger group, or message us.`);
+    }
     if (rooms < minRooms) {
       throw new BookingInputError(`${where} sleeps up to ${occupancy} per room, so ${guests} travellers need at least ${minRooms} rooms.`);
     }

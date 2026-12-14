@@ -14,7 +14,7 @@ const {
   escapeHtml, formatDate, formatDateTime, formatMoney, bookingRef, whatsappLink, emailLayout
 } = require('./emailTemplates');
 const {
-  contactOf, tripName, vehicleLabel, plural
+  contactOf, tripName, vehicleLabel, plural, roomCount
 } = require('./bookingInfo');
 const { PARTNER_FIELDS } = require('./partners');
 const { calendarToken, agencyCalendarToken } = require('./signedLinks');
@@ -175,7 +175,7 @@ const bookingLine = (booking, extra) => {
   const wa = whatsappLink(c.phone, `Hi ${c.name}, this is about your booking #${bookingRef(booking._id)}.`);
   const phone = c.phone ? `${escapeHtml(formatPhone(c.phone))}${wa ? ` (<a href="${wa}">WhatsApp</a>)` : ''}` : 'No phone';
   const people = plural(booking.numberOfPeople || 1, 'guest');
-  const rooms = booking.stayId ? ` · ${plural(booking.numberOfRooms || 1, 'room')}` : '';
+  const rooms = booking.stayId ? ` · ${roomCount(booking)}` : '';
   return `<li style="${ITEM}"><strong>${escapeHtml(c.name)}</strong>: ${escapeHtml(tripName(booking, 'admin'))}, ${datesLine(booking)}<br>
     <span style="color:#555">${people}${rooms} · ${phone} · #${bookingRef(booking._id)}</span>${extra ? `<br>${extra}` : ''}</li>`;
 };

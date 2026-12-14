@@ -24,6 +24,7 @@ import { stayAmenities, stayHighlights, stayIntro } from '../utils/stayInfo';
 import { messageFrom, toast } from '../utils/toast';
 import { datesQuery, usableDates } from '../utils/guestDates';
 import { addToTripDraft } from '../utils/tripDraft';
+import { stayCapacity, wholeOf } from '../utils/stayRooms';
 import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
@@ -37,9 +38,11 @@ const MAX_GUESTS = 50;
 // Whether the chosen room is free for the dates, in one line.
 const availabilityLine = (option, guests) => {
   if (!option) return null;
+  if (option.whole && !option.fits) return { ok: false, text: `The full property takes up to ${option.maxOccupancy} guests.` };
+  if (option.whole && !option.available) return { ok: false, text: 'Not free as a full property on your dates: some rooms are booked.' };
   if (!option.fits) return { ok: false, text: `Not enough rooms of this kind for ${guests} guests. Choose a bigger room.` };
   if (!option.available) return { ok: false, text: 'Full for your dates.' };
-  const few = option.freeRooms - option.roomsNeeded <= 1;
+  const few = !option.whole && option.freeRooms - option.roomsNeeded <= 1;
   return { ok: true, text: `Available for your dates${few ? `: only ${plural(option.freeRooms, 'room')} left` : ''}` };
 };
 
@@ -91,7 +94,7 @@ const StayPage = ({ id }) => {
   const priceProblem = (quoteBody && quote.error) || (datesReady && rooms.error);
   const quoteError = priceProblem && availability?.ok !== false ? messageFrom(priceProblem) : '';
   const askSimilar = whatsappLink(settings.whatsappNumber, `Hi! ${stay.name} is full on ${formatDate(dates.checkIn)} – ${formatDate(dates.checkOut)} for ${plural(guests, 'guest')}. Can you suggest something similar?`);
-  const capacity = (stay.maxOccupancy || 1) * (stay.totalRooms || 1);
+  const capacity = stayCapacity(stay);
   const guestOptions = Array.from({ length: Math.min(MAX_GUESTS, Math.max(20, capacity, guests)) }, (_, i) => i + 1);
 
   // All the photos, the rooms' own ones last.
@@ -203,7 +206,7 @@ const StayPage = ({ id }) => {
       </SlidesPage>
 
       {choosingDates && (
-        <StayDatePicker stayId={stay._id} guests={guests} checkIn={dates.checkIn} checkOut={dates.checkOut} onApply={applyDates} onClose={() => setChoosingDates(false)} />
+        <StayDatePicker stayId={stay._id} guests={guests} checkIn={dates.checkIn} checkOut={dates.checkOut} fullProperty={Boolean(wholeOf(stay))} onApply={applyDates} onClose={() => setChoosingDates(false)} />
       )}
       {gallery && <PhotoGallery photos={gallery.photos} start={gallery.start} title={gallery.title} onClose={() => setGallery(null)} />}
       {requesting && (

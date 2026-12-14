@@ -11,6 +11,9 @@ import { GROUPS } from '../../utils/groups';
 // images and monthDay ("MM-DD", every year)).
 // `full: true` makes a field span the whole row of its form section; `requiredUnless: 'rows field'`
 // skips `required` when that list has entries. A section's `note` is shown under its title.
+// wholeProperty is a stay's "Can guests book the full property?" with its price and most guests.
+// A rows field's `fromItem(item)` gives starting rows when the saved item has none; a resource's
+// `check(values)` returns a problem with the form as a whole, or null.
 // Column types: name, category, tag, place, money, number, text, truncate, active, checked, ref.
 
 const ACTIVE = { name: 'isActive', label: 'Show on the website', type: 'checkbox', default: true };
@@ -47,6 +50,9 @@ export const RESOURCES = [
     titleField: 'name',
     availability: true,
     calendar: 'stay',
+    check: (values) => (!values.wholeProperty?.offered && !values.roomTypes.some((row) => String(row.name || '').trim() || row.pricePerNight)
+      ? 'Add at least one room, or choose Yes for the full property.'
+      : null),
     active: { title: 'Available for Booking', text: 'Unchecking this removes the stay from customer search results.' },
     columns: [
       { key: 'name', label: 'Property', type: 'name', image: 'images', subFormat: (item) => [item.displayName && `Guests see "${item.displayName}"`, item.location].filter(Boolean).join(' · ') },
@@ -58,10 +64,10 @@ export const RESOURCES = [
     ],
     sections: [
       { title: 'Basic Information', cols: 2, fields: ['name', 'displayName', 'category', 'propertyType', 'location', 'distanceKm', 'driveMinutes'] },
-      { title: 'Pricing & Capacity', cols: 2, note: 'With room types below, the price, guests per room and total rooms are worked out from them.', fields: ['pricePerNight', 'costPerNight', 'maxOccupancy', 'totalRooms', 'weekendPercent', 'breakfastIncluded'] },
-      { title: 'Room Types', cols: 1, note: 'Optional. Add each kind of room with its own price and number of rooms: guests pick the room, and the calendar keeps track of each one.', fields: ['roomTypes'] },
-      { title: 'Meals & Seasons', cols: 1, fields: ['mealPlans', 'seasons'] },
       { title: 'Property Details', cols: 1, fields: ['description', 'amenities', 'images'] },
+      { title: 'Full Property', cols: 1, note: 'Some places rent the whole property to one group (all rooms, extra beds included). Choose No if they only rent rooms.', fields: ['wholeProperty'] },
+      { title: 'Rooms', cols: 1, note: 'One card for each kind of room, with how many rooms of that kind there are: for example Deluxe Room × 4 and Superior Room × 2. Guests pick the room, and the calendar keeps track of each kind. Leave it empty if the place is only rented as a full property.', fields: ['roomTypes'] },
+      { title: 'Meals, Weekends & Seasons', cols: 1, note: 'These apply to the rooms and to the full property.', fields: ['breakfastIncluded', 'weekendPercent', 'mealPlans', 'seasons'] },
       { title: 'Good to Know', cols: 2, note: 'What guests ask before booking a hill stay. Shown on the stay page.', fields: ['checkInTime', 'checkOutTime', 'view', 'heater', 'hotWater', 'roadAccess', 'mobileSignal', 'wifi', 'houseRules', 'childPolicy'] },
       { title: 'Our Take', cols: 1, note: 'Your honest word on the place. Big booking sites only have strangers\' reviews: this is what makes Travollet different.', fields: ['teamNote', 'headsUp', 'lastVisitedOn'] },
       { title: 'Private: Location & Owner', cols: 2, note: 'Only you see these. Guests get the real name, address, map and arrival note once you confirm, and the front desk phone from the day before check-in. Owners never see guest contacts or your prices.', fields: ['address', 'mapLink', 'coordinates', 'arrivalNote', 'frontDeskPhone', 'ownerName', 'ownerPhone', 'ownerWhatsapp', 'payoutDetails'] }
@@ -74,28 +80,30 @@ export const RESOURCES = [
       { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'e.g. Chithirapuram, Munnar', hint: 'The area guests see. Keep the exact address for the private section.' },
       { name: 'distanceKm', label: 'Distance from Munnar Town (km)', type: 'number', decimals: true, max: 500, placeholder: 'e.g. 12' },
       { name: 'driveMinutes', label: 'Drive from Munnar Town (minutes)', type: 'number', max: 1440, placeholder: 'e.g. 35', hint: 'Hill roads are slow: guests plan by minutes, not km.' },
-      { name: 'pricePerNight', label: 'Price per Night', type: 'money', required: true, requiredUnless: 'roomTypes', hint: 'For one room' },
-      { name: 'costPerNight', label: 'Your Cost per Night', type: 'money', hint: `What the owner charges you for one room, to work out your profit. Only you see this.` },
-      { name: 'maxOccupancy', label: 'Guests per Room', type: 'number', required: true, min: 1, default: 2, hint: 'Most guests one room can take' },
-      { name: 'totalRooms', label: 'Total Rooms', type: 'number', required: true, min: 1, default: 1, hint: 'Rooms you can sell (total inventory)' },
+      { name: 'wholeProperty', label: 'Can guests book the full property?', type: 'wholeProperty', full: true },
       { name: 'weekendPercent', label: 'Weekend Extra (%)', type: 'number', max: 500, placeholder: 'e.g. 20', hint: 'Added to Friday and Saturday nights. Season prices below replace it.' },
-      { name: 'breakfastIncluded', label: 'Breakfast included', type: 'checkbox', hint: 'The room price already has breakfast in it.' },
+      { name: 'breakfastIncluded', label: 'Breakfast included', type: 'checkbox', hint: 'The prices already have breakfast in them.' },
       {
         name: 'roomTypes',
-        label: 'Room Types',
+        label: 'Rooms',
         itemLabel: 'Room',
-        addLabel: 'Add a Room Type',
+        addLabel: 'Add a Room',
         type: 'rows',
         full: true,
         cols: 5,
-        emptyText: 'No room types: the stay sells one kind of room at the price above.',
+        emptyText: 'No rooms added. Add one card for each kind of room.',
         titleOf: (row) => row.name,
+        // A stay from before rooms existed: its own price becomes its first room, so saving the
+        // form keeps selling it the same way.
+        fromItem: (item) => (item && !item.roomTypes?.length && !item.wholeProperty && typeof item.pricePerNight === 'number'
+          ? [{ name: 'Standard Room', pricePerNight: item.pricePerNight, costPerNight: item.costPerNight, maxOccupancy: item.maxOccupancy, totalRooms: item.totalRooms }]
+          : null),
         fields: [
-          { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Valley View Room', wide: true },
+          { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Deluxe Room', wide: true },
           { name: 'pricePerNight', label: 'Price / night', type: 'money', required: true },
           { name: 'costPerNight', label: 'Your cost / night', type: 'money' },
           { name: 'maxOccupancy', label: 'Guests per room', type: 'number', required: true, min: 1, default: 2 },
-          { name: 'totalRooms', label: 'Rooms', type: 'number', required: true, min: 1, default: 1 },
+          { name: 'totalRooms', label: 'How many rooms', type: 'number', required: true, min: 1, default: 1 },
           { name: 'bed', label: 'Beds', type: 'text', placeholder: 'e.g. 1 king bed' },
           { name: 'features', label: 'Features (comma separated)', type: 'tags', placeholder: 'Balcony, Valley view, Bathtub', wide: true },
           { name: 'images', label: 'Room photos', type: 'images', wide: true, hint: 'Optional. The stay photos are used when empty.' }

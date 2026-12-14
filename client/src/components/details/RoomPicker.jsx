@@ -4,20 +4,21 @@ import { handleImageError, optimizedImage } from '../../utils/images';
 
 const availability = (option, guests) => {
   if (!option) return null;
-  if (!option.fits) return { text: `Too small for ${guests} guests`, className: 'text-red-600' };
-  if (!option.available) return { text: 'Full on your dates', className: 'text-red-600' };
-  if (option.freeRooms - option.roomsNeeded <= 1) return { text: `Only ${plural(option.freeRooms, 'room')} left`, className: 'text-amber-700' };
+  if (!option.fits) return { text: option.whole ? `Takes up to ${option.maxOccupancy} guests` : `Too small for ${guests} guests`, className: 'text-red-600' };
+  if (!option.available) return { text: option.whole ? 'Not free as a whole on your dates' : 'Full on your dates', className: 'text-red-600' };
+  if (!option.whole && option.freeRooms - option.roomsNeeded <= 1) return { text: `Only ${plural(option.freeRooms, 'room')} left`, className: 'text-amber-700' };
   return { text: 'Available on your dates', className: 'text-green-700' };
 };
 
 // The stay's kinds of room as cards like the ones on the list pages: photos, beds and price,
-// and (with dates) what is free and the price for the nights. `onPhotos(photos, name)` opens them.
+// and (with dates) what is free and the price for the nights. The full property, when the stay
+// rents it whole, is the last card. `onPhotos(photos, name)` opens them.
 const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPhotos }) => {
   const rooms = stay.roomTypes || [];
   if (!rooms.length) return null;
   return (
     <section aria-labelledby="rooms-title">
-      <h3 id="rooms-title" className="text-2xl font-serif font-bold mb-2 text-black">{rooms.length > 1 ? 'Choose Your Room' : 'Your Room'}</h3>
+      <h3 id="rooms-title" className="text-2xl font-serif font-bold mb-2 text-black">{rooms.length > 1 ? 'Choose Your Room' : rooms[0].whole ? 'The Full Property' : 'Your Room'}</h3>
       <p className="text-gray-500 mb-6">
         {options ? `Prices for ${plural(nights, 'night')} and ${plural(guests, 'guest')}.` : 'Choose your dates to see what is free and the price for your nights.'}
       </p>
@@ -46,13 +47,15 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
                   <h4 className="min-w-0 break-words text-lg font-bold text-black">{room.name}</h4>
                   <p className="shrink-0 text-right">
                     <span className="block text-lg font-bold leading-tight text-black">{formatMoney(option?.fits ? option.total : room.pricePerNight)}</span>
-                    <span className="block text-xs text-gray-500">{option?.fits ? `${plural(option.roomsNeeded, 'room')} · ${plural(nights, 'night')}` : 'per night'}</span>
+                    <span className="block text-xs text-gray-500">{option?.fits ? `${room.whole ? 'Whole place' : plural(option.roomsNeeded, 'room')} · ${plural(nights, 'night')}` : 'per night'}</span>
                   </p>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600">
-                  <span className="flex items-center gap-1.5"><Users size={15} className="text-gray-400" aria-hidden="true" /> Sleeps {room.maxOccupancy}</span>
+                  <span className="flex items-center gap-1.5"><Users size={15} className="text-gray-400" aria-hidden="true" /> {room.whole ? `Up to ${room.maxOccupancy} guests` : `Sleeps ${room.maxOccupancy}`}</span>
                   {room.bed && <span className="flex items-center gap-1.5"><BedDouble size={15} className="text-gray-400" aria-hidden="true" /> {room.bed}</span>}
+                  {room.whole && room.rooms > 0 && <span className="flex items-center gap-1.5"><BedDouble size={15} className="text-gray-400" aria-hidden="true" /> All {plural(room.rooms, 'room')}</span>}
                 </div>
+                {room.whole && <p className="mt-2 text-sm text-gray-500">The whole place, just for your group</p>}
                 {room.features?.length > 0 && <p className="mt-2 text-sm text-gray-500">{room.features.join(' · ')}</p>}
                 {state && <p className={`mt-2 text-sm font-medium ${state.className}`}>{state.text}</p>}
                 <div className="mt-auto pt-5">
@@ -64,7 +67,7 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
                     aria-label={`${selected ? 'Selected' : 'Choose'}: ${room.name}`}
                     className={`flex w-full items-center justify-center gap-2 rounded-lg border py-3 text-sm font-medium uppercase tracking-wider transition-colors duration-300 ${selected ? 'border-[#153221] bg-[#153221] text-white' : 'border-gray-200 text-black hover:bg-black hover:text-white'} disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400`}
                   >
-                    {selected ? <><Check size={16} aria-hidden="true" /> Selected</> : 'Choose Room'}
+                    {selected ? <><Check size={16} aria-hidden="true" /> Selected</> : room.whole ? 'Choose Full Property' : 'Choose Room'}
                   </button>
                 </div>
               </div>

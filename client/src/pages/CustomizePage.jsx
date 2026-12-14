@@ -20,6 +20,7 @@ import { confirmDialog } from '../utils/confirm';
 import { scrollToElement, scrollToTop } from '../utils/scroll';
 import usePageMeta from '../utils/usePageMeta';
 import { clearTripDraft as clearDraft, readTripDraft as readDraft, writeTripDraft as writeDraft } from '../utils/tripDraft';
+import { WHOLE_NAME, isWholeBooking, roomsText, wholeOf } from '../utils/stayRooms';
 import {
   firstGuideStep, GUIDE_STEPS, guideStepDone, guideStepIndex, guideStepLabel, guideWanted, nextGuideStep, rememberGuide
 } from '../utils/plannerGuide';
@@ -518,7 +519,7 @@ const CustomizePage = () => {
     const lines = [
       'Hi! I would like to book this trip:',
       `Dates: ${formatDate(dates.checkIn)} – ${formatDate(dates.checkOut)} (${plural(nights, 'night')}), ${plural(guests, 'traveller')}`,
-      selectedStay && `Stay: ${selectedStay.name}${price.data ? ` (${plural(price.data.numberOfRooms, 'room')}${price.data.roomTypeName ? `, ${price.data.roomTypeName}` : ''}${price.data.mealPlan ? `, ${mealLabel(price.data.mealPlan)}` : ''})` : ''}`,
+      selectedStay && `Stay: ${selectedStay.name}${price.data ? ` (${roomsText(price.data)}${price.data.roomTypeName && !isWholeBooking(price.data) ? `, ${price.data.roomTypeName}` : ''}${price.data.mealPlan ? `, ${mealLabel(price.data.mealPlan)}` : ''})` : ''}`,
       selectedVehicle && `Transport: ${vehicleName}`,
       form.activities.length > 0 && `Experiences: ${form.activities.map((a) => `${activityById.get(a.id)?.name || 'Experience'}${a.date ? ` (${formatDate(a.date, { year: undefined })})` : ''}`).join(', ')}`,
       form.transfer.enabled && form.transfer.arrivalTime && `Pickup: ${form.transfer.pickupPoint}, ${formatDateTime(fromDateTimeInput(form.transfer.arrivalTime))}`,
@@ -600,7 +601,7 @@ const CustomizePage = () => {
   const showButton = { label: 'Show me', onClick: () => showStep(currentStep) };
   const skipButton = (label) => ({ label, onClick: () => goToStep(afterStep) });
   const travellers = plural(guests, 'traveller');
-  const roomsChosen = Number(dates.rooms) || price.data?.numberOfRooms || selectedStay?.roomsNeeded || 1;
+  const roomsChosen = isWholeBooking(price.data) ? WHOLE_NAME : plural(Number(dates.rooms) || price.data?.numberOfRooms || selectedStay?.roomsNeeded || 1, 'room');
 
   const guideCopy = () => {
     switch (currentStep) {
@@ -612,7 +613,7 @@ const CustomizePage = () => {
       case 'stay':
         return stepDone ? {
           title: `${selectedStay?.name || 'Your stay'} added`,
-          text: `${plural(roomsChosen, 'room')} for ${travellers}. Tap it again to remove it, or tap another stay to change.`,
+          text: `${roomsChosen} for ${travellers}. Tap it again to remove it, or tap another stay to change.`,
           primary: nextButton
         } : {
           title: 'Choose where you stay',
@@ -835,7 +836,7 @@ const CustomizePage = () => {
                                       <span>
                                         <span className="block text-xs text-gray-500 uppercase tracking-wide">Price / Night</span>
                                         <span className="block font-bold text-lg text-black">
-                                          {formatMoney(stay.pricePerNight)} <span className="text-xs font-normal text-gray-500">per room</span>
+                                          {formatMoney(stay.pricePerNight)} <span className="text-xs font-normal text-gray-500">{wholeOf(stay) && !stay.roomTypes.some((r) => !r.whole) ? 'a night, whole place' : 'per room'}</span>
                                         </span>
                                       </span>
                                       <span className={`w-6 h-6 rounded-full border flex items-center justify-center ${selected ? 'bg-black border-black' : 'border-gray-300'}`}>
@@ -843,8 +844,10 @@ const CustomizePage = () => {
                                       </span>
                                     </span>
                                     <span className="block text-xs text-gray-500 mt-2">
-                                      Sleeps {stay.maxOccupancy} per room · you need {plural(stay.roomsNeeded || 1, 'room')}
-                                      {stay.freeRooms !== undefined && stay.freeRooms <= 3 ? ` · only ${stay.freeRooms} left` : ''}
+                                      {stay.quote?.roomTypeName === WHOLE_NAME
+                                        ? `${WHOLE_NAME} for your group (up to ${wholeOf(stay)?.maxOccupancy || stay.maxOccupancy})`
+                                        : <>Sleeps {stay.maxOccupancy} per room · you need {plural(stay.roomsNeeded || 1, 'room')}
+                                          {stay.freeRooms !== undefined && stay.freeRooms <= 3 ? ` · only ${stay.freeRooms} left` : ''}</>}
                                     </span>
                                   </span>
                                 </button>
@@ -864,7 +867,7 @@ const CustomizePage = () => {
                               <select id="plan-room-type" className={fieldClass} value={form.roomTypeId || selectedStay.roomTypes[0]._id} onChange={(e) => update({ roomTypeId: e.target.value, dates: { ...form.dates, rooms: '' } })}>
                                 {selectedStay.roomTypes.map((r) => (
                                   <option key={r._id} value={r._id} disabled={Math.ceil(guests / r.maxOccupancy) > r.totalRooms}>
-                                    {r.name} · sleeps {r.maxOccupancy} · {formatMoney(r.pricePerNight)}/night
+                                    {r.name} · {r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`} · {formatMoney(r.pricePerNight)}/night
                                   </option>
                                 ))}
                               </select>
@@ -1222,7 +1225,7 @@ const CustomizePage = () => {
                         {selectedStay ? (
                           <p className="font-bold text-sm text-black">
                             {selectedStay.name}
-                            {price.data && <span className="font-normal text-gray-500"> · {plural(price.data.numberOfRooms, 'room')}</span>}
+                            {price.data && <span className="font-normal text-gray-500"> · {roomsText(price.data)}</span>}
                           </p>
                         ) : <NotSelected />}
                       </SummaryRow>

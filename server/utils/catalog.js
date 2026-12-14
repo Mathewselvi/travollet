@@ -1,4 +1,5 @@
 const { dayNumber } = require('./dates');
+const { wholeUnit } = require('./stayRates');
 
 // What guests may see of stays, vehicles and experiences. Everything goes through a list of allowed
 // fields, so a new private field (an owner's phone, our buying price) can never leak by mistake.
@@ -117,6 +118,15 @@ const publicStay = (doc, { reveal = false, revealPhone = false } = {}) => {
   const result = copy(stay, STAY_FIELDS);
   result.name = reveal ? stay.name : guestStayName(stay);
   if (Array.isArray(stay.roomTypes)) result.roomTypes = stay.roomTypes.map((roomType) => copy(plain(roomType), ROOM_TYPE_FIELDS));
+  // The full property is one more choice next to the rooms (`whole: true`), with how many rooms
+  // it has, so every page that lists rooms offers it too.
+  const whole = wholeUnit(stay);
+  if (whole) {
+    const rooms = (stay.roomTypes || []).reduce((sum, roomType) => sum + (roomType.totalRooms || 1), 0);
+    result.roomTypes = [...(result.roomTypes || []), {
+      _id: whole.id, name: whole.name, whole: true, pricePerNight: whole.pricePerNight, maxOccupancy: whole.maxOccupancy, totalRooms: 1, rooms
+    }];
+  }
   if (Array.isArray(stay.mealPlans)) result.mealPlans = stay.mealPlans.map((meal) => ({ plan: meal.plan, pricePerPerson: meal.pricePerPerson }));
   if (Array.isArray(stay.seasons)) {
     result.seasons = stay.seasons.map((season) => ({ label: season.label, from: season.from, to: season.to, percent: season.percent }));

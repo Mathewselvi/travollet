@@ -9,11 +9,30 @@ const MEAL_LABELS = {
   full_board: 'All meals'
 };
 
-// The kinds of room a stay sells. A stay without room types sells one kind: its own price,
-// guests per room and number of rooms. `id` is the room type's id, or null.
+// What guests, emails and invoices call the whole property booked by one group.
+const WHOLE_NAME = 'Full Property';
+
+const hasWhole = (stay) => Boolean(stay && stay.wholeProperty && stay.wholeProperty._id
+  && typeof stay.wholeProperty.pricePerNight === 'number');
+
+// The full property as one more thing to book: one "room" that takes every real room.
+const wholeUnit = (stay) => (hasWhole(stay) ? {
+  id: String(stay.wholeProperty._id),
+  name: WHOLE_NAME,
+  whole: true,
+  pricePerNight: stay.wholeProperty.pricePerNight,
+  costPerNight: stay.wholeProperty.costPerNight,
+  maxOccupancy: Math.max(1, stay.wholeProperty.maxGuests || 1),
+  totalRooms: 1
+} : null);
+
+// The kinds of room a stay sells, then the full property when it can be booked whole. A stay
+// from before rooms existed sells one kind: its own price, guests per room and number of rooms
+// (`id` null). `id` is the room type's id, or the full property's.
 const roomUnits = (stay) => {
-  if (stay.roomTypes && stay.roomTypes.length) {
-    return stay.roomTypes.map((roomType) => ({
+  const whole = wholeUnit(stay);
+  if ((stay.roomTypes && stay.roomTypes.length) || whole) {
+    const rooms = (stay.roomTypes || []).map((roomType) => ({
       id: String(roomType._id),
       name: roomType.name,
       pricePerNight: roomType.pricePerNight,
@@ -21,6 +40,7 @@ const roomUnits = (stay) => {
       maxOccupancy: Math.max(1, roomType.maxOccupancy || 1),
       totalRooms: Math.max(1, roomType.totalRooms || 1)
     }));
+    return whole ? [...rooms, whole] : rooms;
   }
   return [{
     id: null,
@@ -92,4 +112,13 @@ const stayQuote = (stay, unit, nights, rooms, guests, meal = null) => {
   };
 };
 
-module.exports = { WEEKEND_NIGHTS, MEAL_LABELS, roomUnits, unitFor, seasonOn, nightRate, mealPlanOf, stayQuote };
+// "2 × Deluxe Room", "1 room", or "Full Property" for a booking.
+const roomsLabelOf = (booking) => {
+  if (booking.roomTypeName === WHOLE_NAME) return WHOLE_NAME;
+  const rooms = booking.numberOfRooms || 1;
+  return booking.roomTypeName ? `${rooms} × ${booking.roomTypeName}` : `${rooms} room${rooms === 1 ? '' : 's'}`;
+};
+
+module.exports = {
+  WEEKEND_NIGHTS, MEAL_LABELS, WHOLE_NAME, hasWhole, wholeUnit, roomUnits, unitFor, seasonOn, nightRate, mealPlanOf, stayQuote, roomsLabelOf
+};

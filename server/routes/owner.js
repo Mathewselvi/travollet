@@ -259,7 +259,7 @@ router.get('/me', async (req, res) => {
       location: stay.location,
       image: stay.images?.[0],
       isActive: stay.isActive,
-      rooms: roomUnits(stay).map((unit) => ({ id: unit.id, name: unit.name, totalRooms: unit.totalRooms })),
+      rooms: roomUnits(stay).map((unit) => ({ id: unit.id, name: unit.name, whole: Boolean(unit.whole), totalRooms: unit.totalRooms })),
       availabilityUpdatedAt: stay.availabilityUpdatedAt || null,
       availabilityUpdatedBy: stay.availabilityUpdatedBy || null,
       ...stayPart.counts(stay._id)
@@ -311,7 +311,7 @@ router.get('/stays/:id/calendar', async (req, res) => {
   const today = indianToday();
   const calendar = await stayCalendar(stay, month.first, month.last);
   res.json({
-    stay: { _id: stay._id, name: stay.name, rooms: roomUnits(stay).map((u) => ({ id: u.id, name: u.name, totalRooms: u.totalRooms })) },
+    stay: { _id: stay._id, name: stay.name, rooms: roomUnits(stay).map((u) => ({ id: u.id, name: u.name, whole: Boolean(u.whole), totalRooms: u.totalRooms })) },
     month: req.query.month,
     availabilityUpdatedAt: stay.availabilityUpdatedAt || null,
     days: calendar.map(({ day, closed, units }) => ({ date: isoDay(day), past: day < today, closed, units }))

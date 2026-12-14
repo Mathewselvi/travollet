@@ -84,7 +84,7 @@ const pick = (body, fields, refFields = []) => {
 };
 
 // Private details only admins see: buying prices, the exact location, owners and operators.
-const STAY_PRIVATE = '+costPerNight +roomTypes.costPerNight +mealPlans.costPerPerson +address +mapLink +coordinates '
+const STAY_PRIVATE = '+costPerNight +roomTypes.costPerNight +wholeProperty.costPerNight +mealPlans.costPerPerson +address +mapLink +coordinates '
   + '+arrivalNote +frontDeskPhone +ownerName +ownerPhone +ownerWhatsapp +payoutDetails';
 const VEHICLE_PRIVATE = '+costPerDay +agency +handoverNote';
 const ACTIVITY_PRIVATE = '+costPerPerson +privateCost +meetingPoint +coordinates +operatorName +operatorPhone';
@@ -120,6 +120,32 @@ const prepareLocation = async (data) => {
   if (data.mapLink && !/^https?:\/\/\S+$/i.test(String(data.mapLink).trim())) throw new BookingInputError('The map link must start with https://');
 };
 
+// The full property: { pricePerNight, costPerNight, maxGuests } (and its _id once saved), or
+// empty when the stay only sells rooms.
+const prepareWholeProperty = (data) => {
+  if (!('wholeProperty' in data)) return;
+  const value = data.wholeProperty;
+  if (!value || typeof value !== 'object' || value.offered === false) {
+    data.wholeProperty = undefined;
+    return;
+  }
+  const number = (v) => (v === '' || v === null || v === undefined ? NaN : Number(v));
+  const price = number(value.pricePerNight);
+  const cost = number(value.costPerNight);
+  const guests = number(value.maxGuests);
+  if (!Number.isFinite(price) || price < 0) throw new BookingInputError('Full property: add the price per night.');
+  if (!Number.isInteger(guests) || guests < 1 || guests > 200) throw new BookingInputError('Full property: add the most guests it takes (1 to 200).');
+  if (value.costPerNight !== undefined && value.costPerNight !== null && value.costPerNight !== '' && (!Number.isFinite(cost) || cost < 0)) {
+    throw new BookingInputError('Full property: your cost must be 0 or more.');
+  }
+  data.wholeProperty = {
+    ...(value._id && mongoose.isValidObjectId(String(value._id)) ? { _id: value._id } : {}),
+    pricePerNight: price,
+    ...(Number.isFinite(cost) ? { costPerNight: cost } : {}),
+    maxGuests: guests
+  };
+};
+
 const prepareStay = async (data, doc) => {
   optionalPhone(data, 'ownerPhone', "The owner's phone");
   optionalPhone(data, 'ownerWhatsapp', "The owner's WhatsApp number");
@@ -133,6 +159,24 @@ const prepareStay = async (data, doc) => {
   if (Array.isArray(data.mealPlans)) {
     const plans = data.mealPlans.map((m) => m && m.plan);
     if (new Set(plans).size !== plans.length) throw new BookingInputError('Each meal plan can be added once.');
+  }
+  prepareWholeProperty(data);
+  // Every stay sells rooms, the full property, or both (stays from before rooms existed keep
+  // their own price).
+  const rooms = 'roomTypes' in data ? data.roomTypes || [] : (doc && doc.roomTypes) || [];
+  const whole = 'wholeProperty' in data ? data.wholeProperty : doc && doc.wholeProperty;
+  const changesRooms = 'roomTypes' in data || 'wholeProperty' in data;
+  const oldStyle = !doc && data.pricePerNight !== undefined && data.pricePerNight !== null;
+  if (!rooms.length && !whole && (doc ? changesRooms : !oldStyle)) {
+    throw new BookingInputError('Add the full property price, or at least one room.');
+  }
+  // The full property can't be turned off while upcoming guests have it booked.
+  const oldWhole = doc && doc.wholeProperty && doc.wholeProperty._id;
+  if (oldWhole && 'wholeProperty' in data && String((whole && whole._id) || '') !== String(oldWhole)) {
+    const booked = await Package.exists({
+      stayId: doc._id, roomTypeId: oldWhole, checkOutDate: { $gte: dayToDate(indianToday()) }, ...holdsInventory()
+    });
+    if (booked) throw new BookingInputError('The full property has upcoming bookings, so it can\'t be turned off. Close it in the calendar instead.');
   }
   // A room type that upcoming guests have booked can't be removed: set its rooms to 0 in the
   // calendar instead, or wait until they have stayed.
@@ -182,7 +226,7 @@ const RESOURCES = [
     fields: [
       'name', 'displayName', 'category', 'propertyType', 'pricePerNight', 'costPerNight', 'maxOccupancy', 'amenities',
       'images', 'location', 'distanceKm', 'driveMinutes', 'description', 'isActive', 'totalRooms', 'unavailableDates',
-      'roomTypes', 'mealPlans', 'breakfastIncluded', 'weekendPercent', 'seasons', 'checkInTime', 'checkOutTime', 'view',
+      'roomTypes', 'wholeProperty', 'mealPlans', 'breakfastIncluded', 'weekendPercent', 'seasons', 'checkInTime', 'checkOutTime', 'view',
       'heater', 'hotWater', 'roadAccess', 'mobileSignal', 'wifi', 'houseRules', 'childPolicy', 'teamNote', 'headsUp',
       'lastVisitedOn', 'address', 'mapLink', 'coordinates', 'arrivalNote', 'frontDeskPhone', 'ownerName', 'ownerPhone',
       'ownerWhatsapp', 'payoutDetails'
@@ -1333,7 +1377,7 @@ router.get('/stays/:id/calendar', async (req, res) => {
     stay: {
       _id: stay._id,
       name: stay.name,
-      rooms: roomUnits(stay).map((u) => ({ id: u.id, name: u.name, totalRooms: u.totalRooms })),
+      rooms: roomUnits(stay).map((u) => ({ id: u.id, name: u.name, whole: Boolean(u.whole), totalRooms: u.totalRooms })),
       availabilityUpdatedAt: stay.availabilityUpdatedAt || null,
       availabilityUpdatedBy: stay.availabilityUpdatedBy || null,
       owners: owners.map((o) => ({ _id: o._id, name: o.name }))

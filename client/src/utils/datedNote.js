@@ -1,10 +1,12 @@
 import { activityTotal, daysInRange, formatMoney, plural } from './format';
+import { WHOLE_NAME } from './stayRooms';
 
 // The line on a stay's, bike's or experience's card for the visitor's dates: the price and what is left.
 export const datedNote = (type, item, dates) => {
   if (type === 'stay') {
     const q = item.quote || {};
     const few = item.freeRooms !== undefined && item.freeRooms - (item.roomsNeeded || 1) <= 1 ? ` · only ${item.freeRooms} left` : '';
+    if (q.roomTypeName === WHOLE_NAME) return `${formatMoney(q.total ?? item.pricePerNight)} for ${plural(q.nights || 1, 'night')} · ${WHOLE_NAME}`;
     return `${formatMoney(q.total ?? item.pricePerNight)} for ${plural(q.nights || 1, 'night')} · ${plural(item.roomsNeeded || 1, 'room')}${q.roomTypeName ? ` (${q.roomTypeName})` : ''}${few}`;
   }
   if (type === 'transport') {

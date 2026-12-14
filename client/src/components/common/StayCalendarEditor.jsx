@@ -32,18 +32,29 @@ const STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, #f3f4f6 0 
 // Monday-first position of the month's first day.
 const leadingBlanks = (month) => (new Date(`${month}-01T00:00:00Z`).getUTCDay() + 6) % 7;
 
-// One night, all room types together.
+// One night, all room types together. The full property is counted on its own: when it is
+// booked the night says "Whole"; a place rented only whole says Open, Whole or Blocked.
 const nightOf = (day) => {
-  const total = day.units.reduce((sum, u) => sum + u.total, 0);
-  const free = day.units.reduce((sum, u) => sum + u.free, 0);
-  const booked = day.units.reduce((sum, u) => sum + u.booked + u.held, 0);
-  const blocked = day.closed || day.units.every((u) => u.open === 0);
+  const whole = day.units.find((u) => u.whole);
+  const rooms = day.units.filter((u) => !u.whole);
+  const wholeTaken = Boolean(whole && whole.booked + whole.held > 0);
+  if (!rooms.length) {
+    let state = 'open';
+    if (day.closed || !whole || whole.open === 0) state = 'blocked';
+    else if (wholeTaken) state = 'whole';
+    return { state, text: { blocked: 'Blocked', whole: 'Whole', open: 'Open' }[state], free: whole?.free || 0, total: 1, booked: wholeTaken ? 1 : 0, wholeTaken };
+  }
+  const total = rooms.reduce((sum, u) => sum + u.total, 0);
+  const free = rooms.reduce((sum, u) => sum + u.free, 0);
+  const booked = rooms.reduce((sum, u) => sum + u.booked + u.held, 0);
+  const blocked = day.closed || rooms.every((u) => u.open === 0);
   let state = 'open';
   if (blocked) state = 'blocked';
+  else if (wholeTaken) state = 'whole';
   else if (free === 0) state = 'full';
   else if (free < total) state = 'some';
-  const text = { blocked: 'Blocked', full: 'Full', some: `${free} left`, open: 'Open' }[state];
-  return { state, text, free, total, booked };
+  const text = { blocked: 'Blocked', whole: 'Whole', full: 'Full', some: `${free} left`, open: 'Open' }[state];
+  return { state, text, free, total, booked, wholeTaken };
 };
 
 // The rooms of one type we may sell on the chosen nights: the same on all of them, or `total`.
@@ -70,12 +81,33 @@ const Stepper = ({ label, value, max, onChange, id }) => (
   </div>
 );
 
+// Whether the full property may be booked on the chosen nights (only when every room is free).
+const WholeSwitch = ({ on, onChange }) => (
+  <div className="flex items-center justify-between gap-3 py-3">
+    <div className="min-w-0">
+      <p id="whole-switch-label" className="font-medium text-black">Full property</p>
+      <p className="text-xs text-gray-500">{on ? 'One group can book the whole place, when every room is free' : 'Not rented whole on these nights'}</p>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-labelledby="whole-switch-label"
+      onClick={() => onChange(on ? 0 : 1)}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${on ? 'bg-[#153221]' : 'bg-gray-300'}`}
+    >
+      <span aria-hidden="true" className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? 'left-6' : 'left-1'}`} />
+    </button>
+  </div>
+);
+
 // The panel for the chosen nights: Open / Blocked, rooms per type, Save.
 const NightsPanel = ({ range, days, units, saving, onSave, onClose }) => {
   const hasRoomTypes = units.length > 0 && units[0].id !== null;
   const nights = daysInRange(range.from, range.to).length;
   const allBlocked = days.length > 0 && days.every((d) => nightOf(d).state === 'blocked');
-  const booked = days.reduce((sum, d) => sum + nightOf(d).booked, 0);
+  const booked = days.reduce((sum, d) => sum + (nightOf(d).wholeTaken ? 0 : nightOf(d).booked), 0);
+  const wholeBooked = days.some((d) => nightOf(d).wholeTaken);
   const starting = Object.fromEntries(units.map((u) => [String(u.id), startingRooms(days, u)]));
   const [mode, setMode] = useState(allBlocked ? 'blocked' : 'open');
   const [rooms, setRooms] = useState(starting);
@@ -116,7 +148,13 @@ const NightsPanel = ({ range, days, units, saving, onSave, onClose }) => {
 
       {mode === 'open' && (
         <div className="divide-y divide-gray-100 border-y border-gray-100">
-          {units.map((u, i) => (
+          {units.map((u, i) => (u.whole ? (
+            <WholeSwitch
+              key={String(u.id)}
+              on={rooms[String(u.id)] > 0}
+              onChange={(value) => setRooms((current) => ({ ...current, [String(u.id)]: value }))}
+            />
+          ) : (
             <Stepper
               key={String(u.id)}
               id={`rooms-label-${i}`}
@@ -125,13 +163,18 @@ const NightsPanel = ({ range, days, units, saving, onSave, onClose }) => {
               max={u.totalRooms}
               onChange={(value) => setRooms((current) => ({ ...current, [String(u.id)]: value }))}
             />
-          ))}
+          )))}
         </div>
       )}
 
       {booked > 0 && (
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
           Guests already have {plural(booked, 'room')} on these nights. Their bookings stay on whatever you choose here.
+        </p>
+      )}
+      {wholeBooked && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          A group has the full property booked on {days.length > 1 ? 'some of these nights' : 'this night'}. Their booking stays on whatever you choose here.
         </p>
       )}
 
@@ -303,14 +346,15 @@ const StayCalendarEditor = ({ stayId, audience = 'admin', onChanged }) => {
               const chosen = inRange(day.date);
               const edge = chosen && (day.date === range.from || day.date === range.to);
               let look = 'border-gray-200 bg-white text-black hover:border-black';
-              if (night.state === 'full') look = 'border-gray-200 bg-gray-100 text-gray-700 hover:border-black';
+              if (night.state === 'full' || night.state === 'whole') look = 'border-gray-200 bg-gray-100 text-gray-700 hover:border-black';
               if (night.state === 'blocked') look = 'border-gray-200 text-gray-500 hover:border-black';
               if (chosen) look = edge ? 'border-transparent text-white' : 'border-transparent text-black';
-              const label = `${formatDate(day.date, { weekday: 'long', year: undefined })}: ${night.text}${night.booked ? `, ${plural(night.booked, 'room')} booked` : ''}`;
+              const label = `${formatDate(day.date, { weekday: 'long', year: undefined })}: ${night.wholeTaken ? 'booked as a full property' : `${night.text}${night.booked ? `, ${plural(night.booked, 'room')} booked` : ''}`}`;
               return (
                 <button
                   key={day.date}
                   type="button"
+                  data-date={day.date}
                   disabled={day.past}
                   onClick={() => tap(day.date)}
                   aria-pressed={chosen}
@@ -339,6 +383,7 @@ const StayCalendarEditor = ({ stayId, audience = 'admin', onChanged }) => {
             <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-300 bg-white" aria-hidden="true" /> <span className="font-medium text-green-700">Open</span>: all rooms free</li>
             <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-300 bg-white" aria-hidden="true" /> <span className="font-medium text-amber-700">2 left</span>: some rooms booked</li>
             <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-200 bg-gray-100" aria-hidden="true" /> Full</li>
+            {units.some((u) => u.whole) && <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-200 bg-gray-100" aria-hidden="true" /> Whole: booked as a full property</li>}
             <li className="flex items-center gap-1.5"><span className="h-3.5 w-3.5 rounded border border-gray-200" style={STRIPES} aria-hidden="true" /> Blocked: guests can&apos;t book</li>
           </ul>
 

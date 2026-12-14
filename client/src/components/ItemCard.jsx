@@ -4,6 +4,7 @@ import SaveButton from './details/SaveButton';
 import { formatMoney, plural, vehicleTypeLabel } from '../utils/format';
 import { firstImage, handleImageError } from '../utils/images';
 import { vehicleLine } from '../utils/vehicleInfo';
+import { wholeOf } from '../utils/stayRooms';
 
 const PinIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
@@ -43,6 +44,8 @@ const ItemCard = ({ item, type, note, action, query = '' }) => {
       : `${formatMoney(item.pricePerPerson)} / person`
   }[kind];
   const hasImage = (item.images || []).some((src) => src && src.trim()) || item.image;
+  const whole = kind === 'stay' ? wholeOf(item) : null;
+  const wholeOnly = Boolean(whole) && !(item.roomTypes || []).some((room) => !room.whole);
   const checked = kind !== 'transport' && (item.teamNote || item.lastVisitedOn);
   const ride = kind === 'transport' ? vehicleLine(item) : '';
 
@@ -83,7 +86,9 @@ const ItemCard = ({ item, type, note, action, query = '' }) => {
           {kind === 'stay' && (
             <>
               {item.location && <Line icon={<PinIcon />}>{item.location}</Line>}
-              <Line icon={<PeopleIcon />}>Max {item.maxOccupancy} Guests{item.totalRooms > 1 ? ' per room' : ''}</Line>
+              {wholeOnly
+                ? <Line icon={<PeopleIcon />}>Full Property for up to {whole.maxOccupancy} Guests</Line>
+                : <Line icon={<PeopleIcon />}>Max {item.maxOccupancy} Guests{item.totalRooms > 1 ? ' per room' : ''}{whole ? ` · Full Property for ${whole.maxOccupancy}` : ''}</Line>}
             </>
           )}
           {kind === 'transport' && (

@@ -81,6 +81,7 @@ const roomOptions = (stay, freeUnits, nights, guests) => freeUnits
     return {
       roomTypeId: unit.id,
       name: unit.name,
+      ...(unit.whole ? { whole: true } : {}),
       maxOccupancy: unit.maxOccupancy,
       roomsNeeded,
       freeRooms: free,
@@ -360,15 +361,18 @@ router.get('/stays/details/:id/calendar', async (req, res) => {
         .map((u) => ({ ...u, needed: Math.ceil(guests / unitFor(stay, u.id).maxOccupancy) }))
         .filter((u) => u.needed <= u.total);
       const open = options.filter((u) => u.free >= u.needed);
-      const prices = (open.length ? open : options).map((u) => nightRate(stay, unitFor(stay, u.id), day));
+      const prices = (open.length ? open : options).map((u) => ({ ...nightRate(stay, unitFor(stay, u.id), day), whole: u.whole }));
       const cheapest = prices.length ? prices.reduce((a, b) => (b.price < a.price ? b : a)) : null;
+      const openRooms = open.filter((u) => !u.whole);
       return {
         date: isoDay(day),
         available: !past && !closed && open.length > 0,
         // A few rooms left: worth booking soon.
-        fewLeft: !past && open.length > 0 && open.every((u) => u.free - u.needed < 1),
+        fewLeft: !past && openRooms.length > 0 && openRooms.every((u) => u.free - u.needed < 1),
         price: cheapest ? cheapest.price : null,
-        label: cheapest ? cheapest.label : ''
+        label: cheapest ? cheapest.label : '',
+        // The price is for the full property (the group needs it, or the stay only sells it whole).
+        ...(cheapest && cheapest.whole ? { whole: true } : {})
       };
     })
   });

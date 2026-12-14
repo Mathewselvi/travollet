@@ -17,6 +17,7 @@ import { amountPaid, balanceDue, downloadInvoice, hasInvoice, paymentState } fro
 import { visitSource } from '../utils/visitSource';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { WHOLE_NAME, isWholeBooking } from '../utils/stayRooms';
 
 const loadBooking = (id) => packageAPI.getPackageDetails(id).then((r) => r.data);
 
@@ -227,7 +228,7 @@ const BookingDetailsPage = () => {
                 <Fact label="Duration">{stayLength(pkg)}</Fact>
                 <Fact label="Guests">
                   {plural(pkg.numberOfPeople, 'Guest')}
-                  {pkg.stayId ? ` · ${plural(pkg.numberOfRooms || 1, 'Room')}` : ''}
+                  {pkg.stayId ? ` · ${isWholeBooking(pkg) ? WHOLE_NAME : plural(pkg.numberOfRooms || 1, 'Room')}` : ''}
                 </Fact>
                 {pkg.roomTypeName && <Fact label="Room">{pkg.roomTypeName}</Fact>}
                 {pkg.stayId && !pkg.tourPackageId && <Fact label="Meals">{mealLabel(pkg.mealPlan) || (pkg.stayId.breakfastIncluded ? 'Breakfast' : 'Room only')}</Fact>}

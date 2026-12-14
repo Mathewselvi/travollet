@@ -9,9 +9,9 @@ const SIGNAL = ['good', 'patchy', 'none'];
 
 const optionalEnum = (values) => ({ type: String, enum: [...values, ''], default: '' });
 
-// A kind of room in a stay ("Valley View Room", "Family Cottage"), each with its own price,
-// buying price, size and number of rooms. A stay without room types sells one kind of room
-// using the stay's own price, guests per room and number of rooms.
+// A kind of room in a stay ("Deluxe Room" × 4, "Superior Room" × 2), each with its own price,
+// buying price, size and number of rooms. Stays added before rooms existed have none and sell
+// one kind of room using the stay's own price, guests per room and number of rooms.
 const roomTypeSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   pricePerNight: { type: Number, required: true, min: 0 },
@@ -22,6 +22,17 @@ const roomTypeSchema = new mongoose.Schema({
   bed: { type: String, trim: true, maxlength: 80 },
   features: [{ type: String, trim: true }],
   images: [{ type: String, trim: true }]
+});
+
+// The whole property for one group (all its rooms, extra beds included): one price a night
+// for up to `maxGuests`. It shares the rooms: booking it takes every room on those nights, and
+// it can only be sold on nights when every room is open and none is booked. Its _id is what a
+// booking names as its room type.
+const wholePropertySchema = new mongoose.Schema({
+  pricePerNight: { type: Number, required: true, min: 0 },
+  // What the owner charges us for the whole property per night. Only admins see it.
+  costPerNight: { type: Number, min: 0, select: false },
+  maxGuests: { type: Number, required: true, min: 1, max: 200 }
 });
 
 // Optional meals added to a room: priced per guest per night.
@@ -118,6 +129,7 @@ const staySchema = new mongoose.Schema({
   }],
 
   roomTypes: [roomTypeSchema],
+  wholeProperty: { type: wholePropertySchema, default: undefined },
   mealPlans: [mealPlanSchema],
   breakfastIncluded: { type: Boolean, default: false },
   weekendPercent: { type: Number, min: 0, max: 500, default: 0 },
@@ -166,15 +178,34 @@ const staySchema = new mongoose.Schema({
   timestamps: true
 });
 
-// With room types, the stay's own price, guests per room and number of rooms are worked out
-// from them, so lists, "from" prices and packages keep working.
+// The stay's own price, guests per room and number of rooms are worked out from its rooms (or,
+// without rooms, from the full property), so lists, "from" prices and packages keep working.
+// Stays from before rooms were added keep their own.
 staySchema.pre('validate', function syncFromRoomTypes() {
-  if (!this.roomTypes || !this.roomTypes.length) return;
-  this.pricePerNight = Math.min(...this.roomTypes.map((r) => r.pricePerNight));
-  this.maxOccupancy = Math.max(...this.roomTypes.map((r) => r.maxOccupancy));
-  this.totalRooms = this.roomTypes.reduce((sum, r) => sum + (r.totalRooms || 1), 0);
-  const cheapest = this.roomTypes.find((r) => r.pricePerNight === this.pricePerNight);
-  if (cheapest && typeof cheapest.costPerNight === 'number') this.costPerNight = cheapest.costPerNight;
+  const rooms = this.roomTypes || [];
+  const whole = this.wholeProperty;
+  if (rooms.length) {
+    this.pricePerNight = Math.min(...rooms.map((r) => r.pricePerNight));
+    this.maxOccupancy = Math.max(...rooms.map((r) => r.maxOccupancy));
+    this.totalRooms = rooms.reduce((sum, r) => sum + (r.totalRooms || 1), 0);
+    const cheapest = rooms.find((r) => r.pricePerNight === this.pricePerNight);
+    if (cheapest && typeof cheapest.costPerNight === 'number') this.costPerNight = cheapest.costPerNight;
+  } else if (whole && typeof whole.pricePerNight === 'number') {
+    this.pricePerNight = whole.pricePerNight;
+    this.maxOccupancy = whole.maxGuests;
+    this.totalRooms = 1;
+    if (typeof whole.costPerNight === 'number') this.costPerNight = whole.costPerNight;
+  }
+  // Calendar entries from before the stay had rooms belong to its first room (or to the full
+  // property when it has no rooms).
+  const first = rooms.length ? rooms[0]._id : whole && whole._id;
+  if (first) {
+    for (const entry of this.roomsOpen || []) {
+      if (entry.roomType) continue;
+      entry.roomType = first;
+      if (!rooms.length) entry.rooms = Math.min(entry.rooms, 1);
+    }
+  }
 });
 
 staySchema.index({ category: 1, isActive: 1 });

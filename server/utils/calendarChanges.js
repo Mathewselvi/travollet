@@ -85,15 +85,18 @@ const applyCalendarChange = async (stay, change, by) => {
   return Stay.findById(stay._id).lean();
 };
 
-// Nights in the change where confirmed guests need more rooms than are now open.
+// Nights in the change where confirmed guests need more rooms than are now open. A group that
+// booked the full property needs every room.
 const calendarClashes = async (stay, change) => {
   const calendar = await stayCalendar(stay, change.first, change.last);
   const clashes = [];
   for (const { day, units } of calendar) {
+    const wholeConfirmed = units.some((unit) => unit.whole && unit.booked > 0);
     for (const unit of units) {
       if (change.kind === 'rooms' && unit.id !== change.unit.id) continue;
-      if (unit.booked > unit.open) {
-        clashes.push({ date: dayToDate(day), roomType: unit.name || undefined, booked: unit.booked, open: unit.open });
+      const booked = !unit.whole && wholeConfirmed ? unit.total : unit.booked;
+      if (booked > unit.open) {
+        clashes.push({ date: dayToDate(day), roomType: unit.name || undefined, booked, open: unit.open });
       }
     }
   }

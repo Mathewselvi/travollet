@@ -175,12 +175,16 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
             <div>
               <label htmlFor="request-room-type" className={labelClass}>Room</label>
               <select id="request-room-type" value={roomTypeId} onChange={(e) => changeRoomType(e.target.value)} className={`${fieldClass} bg-white`}>
-                {roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} (sleeps {r.maxOccupancy})</option>)}
+                {roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} ({r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`})</option>)}
               </select>
             </div>
           )}
 
-          {type === 'stay' && (
+          {type === 'stay' && roomType?.whole && (
+            <p className="text-sm text-gray-500">The whole place, just for your group of {plural(guests, 'guest')} (up to {roomType.maxOccupancy}).</p>
+          )}
+
+          {type === 'stay' && !roomType?.whole && (
             <div>
               <label htmlFor="request-rooms" className={labelClass}>Rooms</label>
               <select id="request-rooms" value={rooms} onChange={(e) => setRooms(Number(e.target.value))} className={`${fieldClass} bg-white`}>

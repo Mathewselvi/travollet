@@ -4,8 +4,9 @@ const { getClientUrl } = require('./clientUrl');
 const { formatPhone } = require('./phone');
 const { bookingRef } = require('./emailTemplates');
 const {
-  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural, stayNameOf, mealLabel
+  contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural, stayNameOf, mealLabel, roomCount
 } = require('./bookingInfo');
+const { roomsLabelOf } = require('./stayRates');
 const {
   paymentsOf, amountPaid, balanceDue, METHOD_LABELS, IST_OFFSET_MS
 } = require('./payments');
@@ -106,7 +107,7 @@ const tripFacts = (booking) => {
     return [
       ['Check-in', calendarDate(booking.checkInDate)],
       ['Check-out', calendarDate(booking.checkOutDate)],
-      ['Duration', [days ? plural(days, 'day') : '', plural(n, 'night'), plural(booking.numberOfRooms || 1, 'room')].filter(Boolean).join(' · ')]
+      ['Duration', [days ? plural(days, 'day') : '', plural(n, 'night'), roomCount(booking)].filter(Boolean).join(' · ')]
     ];
   }
   if (booking.transportationId) {
@@ -140,8 +141,7 @@ const invoiceItems = (booking) => {
   const activities = scheduledActivities(booking);
   const stayName = stayNameOf(booking);
   const stayLine = stayName ? `${stayName}${booking.stayId.location ? `, ${booking.stayId.location}` : ''}` : '';
-  const rooms = booking.numberOfRooms || 1;
-  const roomLine = booking.roomTypeName ? `${rooms} × ${booking.roomTypeName}` : plural(rooms, 'room');
+  const roomLine = roomsLabelOf(booking);
   const items = [];
 
   if (booking.tourPackageId) {
@@ -149,7 +149,7 @@ const invoiceItems = (booking) => {
       title: `Tour package: ${booking.tourPackageId.title || 'Package'}`,
       details: [
         stayLine && `Stay: ${stayLine}`,
-        `${plural(booking.numberOfPeople, 'traveller')} · ${plural(booking.numberOfRooms || 1, 'room')} · ${dateRange(booking)}`,
+        `${plural(booking.numberOfPeople, 'traveller')} · ${roomCount(booking)} · ${dateRange(booking)}`,
         booking.transportationId && `Transport: ${vehicleLabel(booking)}`,
         activities.length && `Includes: ${activities.map((a) => a.name).join(', ')}`
       ],

@@ -5,11 +5,28 @@ import { Availability, Chosen, DateField, Or, Safe, SelectField } from './Bookin
 import QuoteBox from './QuoteBox';
 import { cardBox, greenButton, outlineButton, textLink } from '../../utils/bookingStyles';
 import { daysSince, formatDateRange, formatMoney, mealLabel, plural, timeAgo } from '../../utils/format';
+import { wholeOf } from '../../utils/stayRooms';
 
 const TABS = [
   { id: 'check', label: 'Check Availability', icon: CalendarDays },
   { id: 'book', label: 'Book Your Stay', icon: BedDouble }
 ];
+
+// "From ₹3,000 a night · sleeps 3 a room · full property for up to 25", or for a place rented
+// only whole, "₹12,000 a night · full property for up to 25 guests".
+const PriceLine = ({ stay }) => {
+  const whole = wholeOf(stay);
+  const rooms = (stay.roomTypes || []).filter((room) => !room.whole);
+  if (whole && !rooms.length) {
+    return <><strong className="font-semibold text-black">{formatMoney(whole.pricePerNight)}</strong> a night · full property for up to {whole.maxOccupancy} guests</>;
+  }
+  return (
+    <>
+      From <strong className="font-semibold text-black">{formatMoney(stay.pricePerNight)}</strong> a night · sleeps {stay.maxOccupancy}{stay.totalRooms > 1 ? ' a room' : ''}
+      {whole && <> · full property for up to {whole.maxOccupancy}</>}
+    </>
+  );
+};
 
 // For a visitor without dates: "Check Availability" takes them (from the availability calendar)
 // and the guests.
@@ -56,7 +73,7 @@ const AskDates = ({ stay, dateFields, guestField, onOpenPicker, inTrip, onAddToT
             <div className="grid grid-cols-2 gap-3">{dateFields}</div>
             {guestField}
             <p className="text-sm text-gray-500">
-              From <strong className="font-semibold text-black">{formatMoney(stay.pricePerNight)}</strong> a night · sleeps {stay.maxOccupancy}{stay.totalRooms > 1 ? ' a room' : ''}
+              <PriceLine stay={stay} />
             </p>
             <button type="button" onClick={onOpenPicker} className={greenButton}>
               <Search className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" /> Check Availability
@@ -136,7 +153,7 @@ const StayBookingCard = ({
 
             {rooms.length > 0 && (
               <SelectField id="stay-room" label="Room" icon={BedDouble} value={roomTypeId} onChange={(e) => onRoom(e.target.value)}>
-                {rooms.map((r) => <option key={r._id} value={r._id}>{r.name} (sleeps {r.maxOccupancy})</option>)}
+                {rooms.map((r) => <option key={r._id} value={r._id}>{r.name} ({r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`})</option>)}
               </SelectField>
             )}
             {stay.mealPlans?.length > 0 && (

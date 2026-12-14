@@ -40,6 +40,30 @@ const subToPayload = (sub, v) => {
   return String(v ?? '').trim() || undefined;
 };
 const newRow = (field) => Object.fromEntries(field.fields.map((sub) => [sub.name, subToForm(sub, sub.default)]));
+
+// A stay's full property: saved { _id, pricePerNight, costPerNight, maxGuests } (or nothing) →
+// form values with `offered`, and back.
+const wholeToForm = (v) => ({
+  offered: Boolean(v),
+  ...(v?._id ? { _id: v._id } : {}),
+  pricePerNight: v?.pricePerNight ?? '',
+  costPerNight: v?.costPerNight ?? '',
+  maxGuests: v?.maxGuests ?? ''
+});
+const wholeToPayload = (v) => (v?.offered ? {
+  ...(v._id ? { _id: v._id } : {}),
+  pricePerNight: Number(v.pricePerNight),
+  ...(blank(v.costPerNight) ? {} : { costPerNight: Number(v.costPerNight) }),
+  maxGuests: Number(v.maxGuests)
+} : null);
+const wholeProblem = (v) => {
+  if (!v?.offered) return null;
+  if (blank(v.pricePerNight)) return 'Full property: add the price per night.';
+  if (blank(v.maxGuests)) return 'Full property: add the most guests it takes.';
+  return numberProblem('Full property: price per night', v.pricePerNight, {})
+    || (blank(v.costPerNight) ? null : numberProblem('Full property: your cost per night', v.costPerNight, {}))
+    || numberProblem('Full property: most guests', v.maxGuests, { min: 1, max: 200, whole: true });
+};
 const rowIsBlank = (field, row) => !row._id && field.fields.every((sub) => blank(row[sub.name]) || (sub.default !== undefined && String(row[sub.name]) === String(sub.default)));
 
 // Saved item → form values.
@@ -49,10 +73,11 @@ const toFormValues = (resource, item) => Object.fromEntries(resource.fields.map(
     case 'list': return [f.name, listToText(v)];
     case 'date': return [f.name, dayText(v)];
     case 'coordinates': return [f.name, pointText(v)];
-    case 'rows': return [f.name, (v || []).map((row) => ({
+    case 'rows': return [f.name, ((v && v.length ? v : f.fromItem?.(item)) || []).map((row) => ({
       ...(row._id ? { _id: row._id } : {}),
       ...Object.fromEntries(f.fields.map((sub) => [sub.name, subToForm(sub, row[sub.name])]))
     }))];
+    case 'wholeProperty': return [f.name, wholeToForm(v)];
     case 'images': return [f.name, Array.isArray(v) ? v.filter(Boolean) : []];
     case 'ref': return [f.name, v?._id || v || ''];
     case 'refMulti': return [f.name, (v || []).map((x) => x?._id || x)];
@@ -77,6 +102,7 @@ const toPayload = (resource, values) => Object.fromEntries(resource.fields.map((
     case 'date': return [f.name, v || null];
     case 'coordinates': return [f.name, String(v || '').trim() || null];
     case 'checkbox': return [f.name, Boolean(v)];
+    case 'wholeProperty': return [f.name, wholeToPayload(v)];
     case 'rows': return [f.name, v.filter((row) => !rowIsBlank(f, row)).map((row) => {
       const out = row._id ? { _id: row._id } : {};
       for (const sub of f.fields) {
@@ -145,6 +171,10 @@ const validate = (resource, values) => {
       const problem = rowsProblem(f, v);
       if (problem) return problem;
     }
+    if (f.type === 'wholeProperty') {
+      const problem = wholeProblem(v);
+      if (problem) return problem;
+    }
     if (f.type === 'duration') {
       const days = Number(v.days);
       const nights = Number(v.nights);
@@ -152,7 +182,7 @@ const validate = (resource, values) => {
       if (!Number.isInteger(nights) || nights < 0 || nights > days) return 'Nights must be between 0 and the number of days.';
     }
   }
-  return null;
+  return resource.check?.(values) || null;
 };
 
 const loadItem = ([path, id]) => catalogAPI.get(path, id).then((r) => r.data);
@@ -254,6 +284,56 @@ const Rows = ({ field, value, onChange }) => {
   );
 };
 
+// "Can guests book the full property?" Yes shows its price, our cost and the most guests.
+const WholePropertyField = ({ field, value, onChange }) => {
+  const set = (patch) => onChange({ ...value, ...patch });
+  const choices = [[true, 'Yes'], [false, 'No, rooms only']];
+  return (
+    <fieldset>
+      <legend className={LABEL}>{field.label}</legend>
+      <div className="grid max-w-sm grid-cols-2 gap-2" role="radiogroup" aria-label={field.label}>
+        {choices.map(([yes, text]) => (
+          <button
+            key={text}
+            type="button"
+            role="radio"
+            aria-checked={value.offered === yes}
+            onClick={() => set({ offered: yes })}
+            className={`rounded-lg border px-4 py-3 text-sm font-bold transition-colors ${value.offered === yes ? 'border-black bg-black text-white' : 'border-gray-200 bg-gray-50 text-gray-600 hover:border-black'}`}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+      {value.offered && (
+        <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-3">
+          <div>
+            <label htmlFor="whole-price" className={LABEL}>Price per Night *</label>
+            <div className="relative">
+              <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">₹</span>
+              <input id="whole-price" type="number" inputMode="numeric" min="0" step="1" className={`${INPUT} pl-8`} value={value.pricePerNight} onChange={(e) => set({ pricePerNight: e.target.value })} />
+            </div>
+            <p className={HINT}>One price for the whole place</p>
+          </div>
+          <div>
+            <label htmlFor="whole-cost" className={LABEL}>Your Cost per Night</label>
+            <div className="relative">
+              <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">₹</span>
+              <input id="whole-cost" type="number" inputMode="numeric" min="0" step="1" className={`${INPUT} pl-8`} value={value.costPerNight} onChange={(e) => set({ costPerNight: e.target.value })} />
+            </div>
+            <p className={HINT}>What the owner charges you. Only you see this.</p>
+          </div>
+          <div>
+            <label htmlFor="whole-guests" className={LABEL}>Most Guests *</label>
+            <input id="whole-guests" type="number" inputMode="numeric" min="1" max="200" step="1" placeholder="e.g. 25" className={INPUT} value={value.maxGuests} onChange={(e) => set({ maxGuests: e.target.value })} />
+            <p className={HINT}>With extra beds</p>
+          </div>
+        </div>
+      )}
+    </fieldset>
+  );
+};
+
 const Field = ({ field, value, onChange, refs }) => {
   const id = `field-${field.name}`;
   const label = <label htmlFor={id} className={LABEL}>{labelText(field)}</label>;
@@ -290,6 +370,8 @@ const Field = ({ field, value, onChange, refs }) => {
       );
     case 'rows':
       return <Rows field={field} value={value} onChange={onChange} />;
+    case 'wholeProperty':
+      return <WholePropertyField field={field} value={value} onChange={onChange} />;
     case 'select':
       return (
         <div>

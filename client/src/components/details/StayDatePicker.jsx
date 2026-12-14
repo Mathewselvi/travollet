@@ -20,18 +20,20 @@ const shortMoney = (n) => (n >= 10000 ? `₹${Math.round(n / 100) / 10}k` : `₹
 const describe = (night) => ({
   text: night.price ? shortMoney(night.price) : '',
   textClass: night.label ? 'text-[#b7791f]' : '',
-  label: night.price ? `from ${formatMoney(night.price)} a room${night.label ? `, ${night.label}` : ''}` : '',
+  label: night.price ? `${night.whole ? `${formatMoney(night.price)} for the full property` : `from ${formatMoney(night.price)} a room`}${night.label ? `, ${night.label}` : ''}` : '',
   dot: night.fewLeft ? 'few rooms left' : ''
 });
 
 const totalHint = (nights) => {
   if (!nights.every((night) => night?.available && night.price)) return '';
-  return `From ${formatMoney(nights.reduce((sum, night) => sum + night.price, 0))} a room for your nights.`;
+  const total = formatMoney(nights.reduce((sum, night) => sum + night.price, 0));
+  return nights.every((night) => night.whole) ? `${total} for the full property for your nights.` : `From ${total} a room for your nights.`;
 };
 
-// The stay's availability calendar: every night's price for one room that fits the group, and
-// the full nights struck through. Tap check-in, then check-out.
-const StayDatePicker = ({ stayId, guests, checkIn, checkOut, onApply, onClose }) => (
+// The stay's availability calendar: every night's price for one room that fits the group (or for
+// the full property, when only that fits), and the full nights struck through. Tap check-in, then
+// check-out.
+const StayDatePicker = ({ stayId, guests, checkIn, checkOut, fullProperty = false, onApply, onClose }) => (
   <RangeDatePicker
     id={stayId}
     forCount={guests}
@@ -43,7 +45,7 @@ const StayDatePicker = ({ stayId, guests, checkIn, checkOut, onApply, onClose })
     title="Check Availability"
     note={(updatedAt) => (
       <>
-        Prices are for one room a night, for {plural(guests, 'guest')}.
+        Prices are for {fullProperty ? 'one room (or the full property, when your group needs it)' : 'one room'} a night, for {plural(guests, 'guest')}.
         {updatedAt && <span className="text-green-700"> Checked {timeAgo(updatedAt)}.</span>}
       </>
     )}

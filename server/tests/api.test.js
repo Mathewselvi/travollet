@@ -1371,6 +1371,125 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal((await User.findById(ownerId)).role, 'user');
   });
 
+  console.log('\nFull property and rooms');
+  let estateId; let deluxeId; let wholeId; let estateGuestToken;
+  await test('a stay sells rooms (one card per kind) and the full property; guests never see our costs', async () => {
+    const reg = await call('POST', '/auth/register', { name: 'Meera Das', email: 'meera.estate@test.invalid', password: 'secret123', phone: '9847066666' });
+    assert.equal(reg.status, 201, JSON.stringify(reg.data)); estateGuestToken = reg.data.token;
+    const empty = await call('POST', '/admin/stays', { name: 'Nothing to sell', category: 'basic', location: 'x', roomTypes: [] }, adminToken);
+    assert.equal(empty.status, 400); assert.match(empty.data.message, /full property price, or at least one room/);
+    const badWhole = await call('POST', '/admin/stays', { name: 'X', category: 'basic', location: 'x', wholeProperty: { pricePerNight: 9000 } }, adminToken);
+    assert.equal(badWhole.status, 400); assert.match(badWhole.data.message, /most guests/);
+    const r = await call('POST', '/admin/stays', {
+      name: 'Green Estate', category: 'premium', location: 'Pallivasal', images: ['https://x.test/estate.jpg'],
+      roomTypes: [
+        { name: 'Deluxe Room', pricePerNight: 4000, costPerNight: 3000, maxOccupancy: 2, totalRooms: 2 },
+        { name: 'Superior Room', pricePerNight: 3000, costPerNight: 2200, maxOccupancy: 3, totalRooms: 1 }
+      ],
+      wholeProperty: { pricePerNight: 12000, costPerNight: 9000, maxGuests: 10 }
+    }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const estate = r.data.item;
+    estateId = estate._id; deluxeId = estate.roomTypes[0]._id; wholeId = estate.wholeProperty._id;
+    assert.equal(estate.pricePerNight, 3000, 'the cheapest room'); assert.equal(estate.totalRooms, 3); assert.equal(estate.maxOccupancy, 3);
+    assert.equal(estate.wholeProperty.costPerNight, 9000, 'admins see the full property cost');
+    const pub = (await call('GET', `/user/stays/details/${estateId}`)).data;
+    assert.deepEqual(pub.roomTypes.map((t) => t.name), ['Deluxe Room', 'Superior Room', 'Full Property']);
+    const whole = pub.roomTypes[2];
+    assert.equal(whole.whole, true); assert.equal(whole._id, wholeId); assert.equal(whole.pricePerNight, 12000);
+    assert.equal(whole.maxOccupancy, 10); assert.equal(whole.rooms, 3, 'how many rooms it has');
+    assert.doesNotMatch(JSON.stringify(pub), /costPerNight|9000|wholeProperty/);
+  });
+  await test('a group too big for the rooms gets the full property: one price, any number up to its limit', async () => {
+    const r = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(330)}&checkOut=${day(332)}&guests=8`);
+    const whole = r.data.options.find((o) => o.name === 'Full Property');
+    assert.equal(whole.available, true); assert.equal(whole.roomsNeeded, 1); assert.equal(whole.total, 24000);
+    assert.equal(r.data.options.find((o) => o.name === 'Deluxe Room').fits, false, '8 guests need 4 Deluxe rooms; there are 2');
+    const listed = (await call('GET', `/user/stays/premium?checkIn=${day(330)}&checkOut=${day(332)}&guests=8`)).data.find((s) => s._id === estateId);
+    assert.ok(listed, 'listed for the group'); assert.equal(listed.quote.roomTypeName, 'Full Property'); assert.equal(listed.quote.total, 24000);
+    const price = await call('POST', '/user/calculate-price', { stayId: estateId, roomTypeId: wholeId, numberOfRooms: 3, numberOfPeople: 8, checkInDate: day(330), checkOutDate: day(332) });
+    assert.equal(price.status, 200, JSON.stringify(price.data));
+    assert.equal(price.data.pricing.stayTotal, 24000); assert.equal(price.data.numberOfRooms, 1); assert.equal(price.data.roomTypeName, 'Full Property');
+    const tooMany = await call('POST', '/user/calculate-price', { stayId: estateId, roomTypeId: wholeId, numberOfPeople: 11, checkInDate: day(330), checkOutDate: day(332) });
+    assert.equal(tooMany.status, 400); assert.match(tooMany.data.message, /full property takes up to 10 guests/);
+  });
+  await test('booking the full property takes every room; a booked or closed room stops the full property', async () => {
+    sent.length = 0;
+    const booked = await call('POST', '/packages/request', { stayId: estateId, roomTypeId: wholeId, numberOfPeople: 8, checkInDate: day(330), checkOutDate: day(332), phone: '9847066666' }, estateGuestToken);
+    assert.equal(booked.status, 201, JSON.stringify(booked.data));
+    const team = sent.find((e) => e.to === 'admin-inbox@test.invalid');
+    assert.match(team.html, /Full Property/); assert.match(team.html, /Rooms:<\/strong> Full property/);
+    const during = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(331)}&checkOut=${day(333)}&guests=2`);
+    for (const option of during.data.options) assert.equal(option.available, false, option.name);
+    const room = await call('POST', '/packages/request', { stayId: estateId, roomTypeId: deluxeId, numberOfPeople: 2, checkInDate: day(331), checkOutDate: day(332), phone: '9847066666' }, estateGuestToken);
+    assert.equal(room.status, 400); assert.match(room.data.message, /No rooms available in Deluxe Room/);
+    assert.equal((await call('GET', `/user/stays/premium?checkIn=${day(331)}&checkOut=${day(332)}&guests=2`)).data.some((s) => s._id === estateId), false, 'not listed while it is taken');
+    const after = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(332)}&checkOut=${day(333)}&guests=2`);
+    assert.ok(after.data.options.every((o) => o.available), 'free again on the check-out night');
+
+    const oneRoom = await call('POST', '/packages/request', { stayId: estateId, roomTypeId: deluxeId, numberOfPeople: 2, checkInDate: day(340), checkOutDate: day(341), phone: '9847066666' }, estateGuestToken);
+    assert.equal(oneRoom.status, 201, JSON.stringify(oneRoom.data));
+    const whole = await call('POST', '/packages/request', { stayId: estateId, roomTypeId: wholeId, numberOfPeople: 6, checkInDate: day(340), checkOutDate: day(342), phone: '9847066666' }, estateGuestToken);
+    assert.equal(whole.status, 400); assert.match(whole.data.message, /can't be booked as a full property for these dates/);
+    const others = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(340)}&checkOut=${day(341)}&guests=2`);
+    assert.equal(others.data.options.find((o) => o.name === 'Deluxe Room').freeRooms, 1, 'the other Deluxe room is still free');
+
+    const closeRoom = await call('PUT', `/admin/stays/${estateId}/availability`, { from: day(345), to: day(345), roomType: deluxeId, rooms: 1 }, adminToken);
+    assert.equal(closeRoom.status, 200, JSON.stringify(closeRoom.data));
+    const fewer = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(345)}&checkOut=${day(346)}&guests=2`);
+    assert.equal(fewer.data.options.find((o) => o.name === 'Full Property').available, false, 'a room closed by the owner');
+    const closeWhole = await call('PUT', `/admin/stays/${estateId}/availability`, { from: day(346), to: day(346), roomType: wholeId, rooms: 0 }, adminToken);
+    assert.equal(closeWhole.status, 200, JSON.stringify(closeWhole.data));
+    const roomsOnly = await call('GET', `/user/stays/details/${estateId}/rooms?checkIn=${day(346)}&checkOut=${day(347)}&guests=2`);
+    assert.equal(roomsOnly.data.options.find((o) => o.name === 'Full Property').available, false);
+    assert.equal(roomsOnly.data.options.find((o) => o.name === 'Deluxe Room').available, true, 'rooms still sell');
+
+    const confirmed = await call('PUT', `/admin/packages/${booked.data.package._id}/status`, { status: 'confirmed' }, adminToken);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+    const fewerRooms = await call('PUT', `/admin/stays/${estateId}/availability`, { from: day(331), to: day(331), roomType: deluxeId, rooms: 1 }, adminToken);
+    assert.equal(fewerRooms.status, 200, JSON.stringify(fewerRooms.data));
+    assert.deepEqual(fewerRooms.data.clashes.map((c) => [c.roomType, c.booked, c.open]), [['Deluxe Room', 2, 1]], 'the group has every room');
+    await call('PUT', `/admin/stays/${estateId}/availability`, { from: day(331), to: day(331), roomType: deluxeId, rooms: null }, adminToken);
+
+    const cal = await call('GET', `/admin/stays/${estateId}/calendar?month=${day(330).slice(0, 7)}`, undefined, adminToken);
+    assert.equal(cal.status, 200, JSON.stringify(cal.data));
+    assert.ok(cal.data.stay.rooms.some((u) => u.whole && u.name === 'Full Property'));
+    const night = cal.data.days.find((d) => d.date === day(330));
+    assert.equal(night.units.find((u) => u.whole).booked, 1);
+    assert.ok(night.units.filter((u) => !u.whole).every((u) => u.free === 0 && u.wholeBooked));
+    assert.ok(cal.data.bookings.some((b) => b.rooms === 'Full Property'), JSON.stringify(cal.data.bookings));
+  });
+  await test('the full property can\'t be turned off while it has upcoming guests; a stay can sell only the full property', async () => {
+    const admin = (await call('GET', `/admin/stays/${estateId}`, undefined, adminToken)).data;
+    const off = await call('PUT', `/admin/stays/${estateId}`, { roomTypes: admin.roomTypes, wholeProperty: null }, adminToken);
+    assert.equal(off.status, 400); assert.match(off.data.message, /full property has upcoming bookings/);
+    const kept = await call('PUT', `/admin/stays/${estateId}`, { wholeProperty: { ...admin.wholeProperty, pricePerNight: 13000 } }, adminToken);
+    assert.equal(kept.status, 200, JSON.stringify(kept.data));
+    assert.equal(kept.data.item.wholeProperty._id, wholeId, 'the same full property, so its bookings stay with it');
+    assert.equal(kept.data.item.wholeProperty.pricePerNight, 13000);
+
+    const villa = await call('POST', '/admin/stays', { name: 'Cloud Villa', category: 'luxury', location: 'Anachal', roomTypes: [], wholeProperty: { pricePerNight: 8000, maxGuests: 12 } }, adminToken);
+    assert.equal(villa.status, 201, JSON.stringify(villa.data));
+    assert.equal(villa.data.item.pricePerNight, 8000); assert.equal(villa.data.item.maxOccupancy, 12); assert.equal(villa.data.item.totalRooms, 1);
+    const listed = (await call('GET', `/user/stays/luxury?checkIn=${day(335)}&checkOut=${day(336)}&guests=12`)).data.find((s) => s._id === villa.data.item._id);
+    assert.ok(listed); assert.equal(listed.quote.roomTypeName, 'Full Property'); assert.equal(listed.quote.total, 8000);
+    const cal = await call('GET', `/admin/stays/${villa.data.item._id}/calendar?month=${day(335).slice(0, 7)}`, undefined, adminToken);
+    assert.deepEqual(cal.data.stay.rooms.map((u) => u.name), ['Full Property']);
+    assert.equal((await call('DELETE', `/admin/stays/${villa.data.item._id}`, undefined, adminToken)).status, 200);
+  });
+  await test('an old stay with its own price keeps working, and its calendar moves to its first room when rooms are added', async () => {
+    const old = await call('POST', '/admin/stays', { name: 'Old Homestay', category: 'basic', location: 'x', pricePerNight: 1500, maxOccupancy: 2, totalRooms: 3 }, adminToken);
+    assert.equal(old.status, 201, JSON.stringify(old.data));
+    const id = old.data.item._id;
+    assert.equal((await call('PUT', `/admin/stays/${id}/availability`, { from: day(350), to: day(350), rooms: 1 }, adminToken)).status, 200);
+    const rooms = await call('PUT', `/admin/stays/${id}`, { roomTypes: [{ name: 'Standard Room', pricePerNight: 1500, maxOccupancy: 2, totalRooms: 3 }] }, adminToken);
+    assert.equal(rooms.status, 200, JSON.stringify(rooms.data));
+    const free = await call('GET', `/user/stays/details/${id}/rooms?checkIn=${day(350)}&checkOut=${day(351)}&guests=2`);
+    assert.equal(free.data.options[0].name, 'Standard Room'); assert.equal(free.data.options[0].freeRooms, 1, 'the closed rooms stay closed');
+    assert.equal((await call('PUT', `/admin/stays/${id}`, { roomTypes: [] }, adminToken)).status, 400, 'something must be for sale');
+    assert.equal((await call('DELETE', `/admin/stays/${id}`, undefined, adminToken)).status, 200);
+  });
+
   console.log('\nBike rental agencies');
   const Agency = M('Agency'); const VehicleHold = M('VehicleHold');
   const activa = await Transportation.create({ type: 'scooter_rental', name: 'Honda Activa', pricePerDay: 500, costPerDay: 350, totalQuantity: 4, deposit: 2000, helmets: 2, documents: ['Driving licence'], handoverNote: 'We bring it to your stay at 9 AM' });

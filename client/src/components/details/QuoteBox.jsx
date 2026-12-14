@@ -1,4 +1,5 @@
 import { formatDate, formatMoney, mealLabel, plural } from '../../utils/format';
+import { WHOLE_NAME, isWholeBooking } from '../../utils/stayRooms';
 
 const Line = ({ label, value }) => (
   <div className="flex justify-between gap-4">
@@ -27,7 +28,9 @@ const QuoteBox = ({ quote, loading, error, kind = 'stay', guests = 1, className 
         <details className="group" open={varies}>
           <summary className="flex justify-between gap-4 cursor-pointer list-none">
             <span className="text-gray-600 underline decoration-dotted underline-offset-4">
-              {plural(quote.numberOfRooms || 1, 'room')} × {plural(nights.length, 'night')}{quote.roomTypeName ? ` · ${quote.roomTypeName}` : ''}
+              {isWholeBooking(quote)
+                ? `${WHOLE_NAME} × ${plural(nights.length, 'night')}`
+                : `${plural(quote.numberOfRooms || 1, 'room')} × ${plural(nights.length, 'night')}${quote.roomTypeName ? ` · ${quote.roomTypeName}` : ''}`}
             </span>
             <span className="font-medium text-black">{formatMoney(pricing.stayTotal)}</span>
           </summary>

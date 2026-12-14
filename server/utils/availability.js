@@ -43,12 +43,15 @@ const overlappingBookings = (field, ids, start, end, excludeId, extraFields = ''
 // ---------------------------------------------------------------------------------------
 // Stays. Rooms are counted per room type and per night. On each night we may sell the rooms
 // the calendar says are open (set by the team or by the owner), otherwise all of them; none on
-// nights the whole stay is closed.
+// nights the whole stay is closed. The full property shares the rooms: while it is booked no
+// room can be sold, and it can only be sold on nights when every room is open and none is taken.
 // ---------------------------------------------------------------------------------------
 
-const unitKeyOf = (unit) => unit.id || '';
+// Bookings of the full property are counted under this key, rooms under their room type's id.
+const WHOLE_KEY = 'whole';
+const unitKeyOf = (unit) => (unit.whole ? WHOLE_KEY : unit.id || '');
 
-// Rooms open on each night, per room type: Map `${unitKey}|${day}` → rooms set in the calendar.
+// Rooms open on each night, per room type: Map `${roomTypeId}|${day}` → rooms set in the calendar.
 const openOverrides = (stay) => {
   const map = new Map();
   for (const entry of stay.roomsOpen || []) {
@@ -60,37 +63,67 @@ const openOverrides = (stay) => {
 const roomsOpenOn = (stay, unit, day, { overrides = openOverrides(stay), closed } = {}) => {
   const closedDays = closed || new Set((stay.unavailableDates || []).map(dayNumber));
   if (closedDays.has(day)) return 0;
-  const set = overrides.get(`${unitKeyOf(unit)}|${day}`);
+  const set = overrides.get(`${unit.id || ''}|${day}`);
   return set === undefined ? unit.totalRooms : Math.max(0, Math.min(set, unit.totalRooms));
 };
 
-// Rooms taken on each night of `days` for each room type of a stay, from its bookings:
-// Map unitKey → Map day → { booked, held }. `held` are requests still waiting for an answer.
+// Rooms taken on each night of `days` for each room type of a stay (and the full property), from
+// its bookings: Map unitKey → Map day → { booked, held }. `held` are requests still waiting.
 const roomsTaken = (stay, bookings, days) => {
   const units = roomUnits(stay);
-  const taken = new Map(units.map((unit) => [unitKeyOf(unit), new Map()]));
+  const rooms = units.filter((unit) => !unit.whole);
+  const whole = units.find((unit) => unit.whole);
+  const taken = new Map([...units.map((unit) => [unitKeyOf(unit), new Map()]), [WHOLE_KEY, new Map()]]);
   const wanted = new Set(days);
   for (const booking of bookings) {
-    // A booking whose room type was removed counts against the first one.
-    const unit = unitFor(stay, booking.roomTypeId) || units[0];
+    // A booking whose room type was removed counts against the first room.
+    const named = unitFor(stay, booking.roomTypeId);
+    const unit = named || (whole && String(booking.roomTypeId || '') === whole.id ? whole : rooms[0] || units[0]);
     const perDay = taken.get(unitKeyOf(unit));
     const kind = booking.status === 'booked' ? 'held' : 'booked';
     for (let day = dayNumber(booking.checkInDate); day < dayNumber(booking.checkOutDate); day += 1) {
       if (!wanted.has(day)) continue;
       const entry = perDay.get(day) || { booked: 0, held: 0 };
-      entry[kind] += booking.numberOfRooms || 1;
+      entry[kind] += unit.whole ? 1 : booking.numberOfRooms || 1;
       perDay.set(day, entry);
     }
   }
   return taken;
 };
 
+const NONE = { booked: 0, held: 0 };
+
+// One night of a stay, for each room type and the full property: rooms open, booked, held and
+// free. `wholeBooked`: the full property is booked (or held), so the rooms are taken by it.
+// `roomsTaken`: a room is booked or closed, so the full property can't be sold.
+const nightOfStay = (stay, units, taken, day, options) => {
+  const rows = units.map((unit) => {
+    const used = taken.get(unitKeyOf(unit)).get(day) || NONE;
+    const open = roomsOpenOn(stay, unit, day, options);
+    return { unit, open, booked: used.booked, held: used.held, free: Math.max(0, open - used.booked - used.held) };
+  });
+  const wholeUsed = taken.get(WHOLE_KEY).get(day) || NONE;
+  const wholeBooked = wholeUsed.booked + wholeUsed.held > 0;
+  const roomsBusy = rows.some((row) => !row.unit.whole && (row.booked + row.held > 0 || row.open < row.unit.totalRooms));
+  for (const row of rows) {
+    if (row.unit.whole && roomsBusy) {
+      row.free = 0;
+      row.roomsTaken = true;
+    }
+    if (!row.unit.whole && wholeBooked) {
+      row.free = 0;
+      row.wholeBooked = true;
+    }
+  }
+  return rows;
+};
+
 const stayBookings = (stayIds, start, end, excludeId) => overlappingBookings(
   'stayId', stayIds, start, end, excludeId, 'roomTypeId status'
 );
 
-// Free rooms of each room type for each stay over the dates (the fewest free on any night):
-// { [stayId]: [{ unit, free }] }.
+// Free rooms of each room type (and the full property, 0 or 1) for each stay over the dates (the
+// fewest free on any night): { [stayId]: [{ unit, free }] }.
 const freeRoomsByUnit = async (stays, checkIn, checkOut, excludeId) => {
   const nights = nightsOf(checkIn, checkOut);
   const bookings = stays.length ? await stayBookings(stays.map((s) => s._id), new Date(checkIn), new Date(checkOut), excludeId) : [];
@@ -98,24 +131,25 @@ const freeRoomsByUnit = async (stays, checkIn, checkOut, excludeId) => {
   for (const stay of stays) {
     const mine = bookings.filter((b) => String(b.stayId) === String(stay._id));
     const taken = roomsTaken(stay, mine, nights);
-    const overrides = openOverrides(stay);
-    const closed = new Set((stay.unavailableDates || []).map(dayNumber));
-    result[stay._id] = roomUnits(stay).map((unit) => {
-      let free = Infinity;
-      for (const day of nights) {
-        const used = taken.get(unitKeyOf(unit)).get(day);
-        free = Math.min(free, roomsOpenOn(stay, unit, day, { overrides, closed }) - (used ? used.booked + used.held : 0));
-      }
-      return { unit, free: Math.max(0, free === Infinity ? 0 : free) };
-    });
+    const options = { overrides: openOverrides(stay), closed: new Set((stay.unavailableDates || []).map(dayNumber)) };
+    const units = roomUnits(stay);
+    const free = units.map(() => Infinity);
+    for (const day of nights) {
+      nightOfStay(stay, units, taken, day, options).forEach((row, i) => { free[i] = Math.min(free[i], row.free); });
+    }
+    result[stay._id] = units.map((unit, i) => ({ unit, free: free[i] === Infinity ? 0 : free[i] }));
   }
   return result;
 };
 
-// Free rooms for each stay over the dates, all room types together: { [stayId]: number }.
+// Free rooms for each stay over the dates, all room types together (for a place rented only
+// whole, 1 when it is free): { [stayId]: number }.
 const freeRoomsByStay = async (stays, checkIn, checkOut, excludeId) => {
   const byUnit = await freeRoomsByUnit(stays, checkIn, checkOut, excludeId);
-  return Object.fromEntries(Object.entries(byUnit).map(([id, units]) => [id, units.reduce((sum, u) => sum + u.free, 0)]));
+  return Object.fromEntries(Object.entries(byUnit).map(([id, units]) => {
+    const rooms = units.filter((u) => !u.unit.whole);
+    return [id, (rooms.length ? rooms : units).reduce((sum, u) => sum + u.free, 0)];
+  }));
 };
 
 // A month (or any days) of a stay's calendar, night by night and room type by room type:
@@ -132,21 +166,19 @@ const stayCalendar = async (stay, firstDay, lastDay) => {
   return days.map((day) => ({
     day,
     closed: closed.has(day),
-    units: units.map((unit) => {
-      const used = taken.get(unitKeyOf(unit)).get(day) || { booked: 0, held: 0 };
-      const open = roomsOpenOn(stay, unit, day, { overrides, closed });
-      const set = overrides.get(`${unitKeyOf(unit)}|${day}`);
-      return {
-        id: unit.id,
-        name: unit.name,
-        total: unit.totalRooms,
-        open,
-        custom: set !== undefined,
-        booked: used.booked,
-        held: used.held,
-        free: Math.max(0, open - used.booked - used.held)
-      };
-    })
+    units: nightOfStay(stay, units, taken, day, { overrides, closed }).map((row) => ({
+      id: row.unit.id,
+      name: row.unit.name,
+      whole: Boolean(row.unit.whole),
+      total: row.unit.totalRooms,
+      open: row.open,
+      custom: overrides.get(`${row.unit.id || ''}|${day}`) !== undefined,
+      booked: row.booked,
+      held: row.held,
+      free: row.free,
+      wholeBooked: Boolean(row.wholeBooked),
+      roomsTaken: Boolean(row.roomsTaken)
+    }))
   }));
 };
 
@@ -347,7 +379,10 @@ const checkAvailability = async ({
     if (!unit) return { available: false, message: `That room type is no longer offered at ${name}.` };
     const units = (await freeRoomsByUnit([stay], start, end, excludePackageId))[stay._id];
     const freeRooms = units.find((u) => u.unit.id === unit.id).free;
-    if (freeRooms < numberOfRooms) {
+    if (unit.whole && freeRooms < 1) {
+      return { available: false, message: `${name} can't be booked as a full property for these dates: some rooms are already taken.` };
+    }
+    if (!unit.whole && freeRooms < numberOfRooms) {
       const what = unit.name ? `${unit.name} at ${name}` : name;
       return {
         available: false,

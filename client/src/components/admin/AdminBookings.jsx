@@ -15,6 +15,7 @@ import {
   PAYMENT_METHODS, amountPaid, balanceDue, downloadInvoice, hasInvoice, methodLabel, paymentState, paymentsOf
 } from '../../utils/payments';
 import useAsync from '../../utils/useAsync';
+import { WHOLE_NAME, isWholeBooking, roomsText } from '../../utils/stayRooms';
 
 const loadBookings = () => adminAPI.getAllBookings().then((r) => r.data);
 const loadOwnerInfo = ([id, part]) => adminAPI.getBookingOwner(id, part).then((r) => r.data);
@@ -127,7 +128,7 @@ const DetailsCell = ({ booking }) => (
   <div className="text-sm text-gray-600">
     <div>{plural(booking.numberOfPeople, 'person', 'people')}</div>
     <div>{stayLength(booking)}</div>
-    {booking.stayId && <div>{plural(booking.numberOfRooms || 1, 'room')}</div>}
+    {booking.stayId && <div>{roomsText(booking)}</div>}
     {(booking.vehicleCount || 1) > 1 && <div>{plural(booking.vehicleCount, 'vehicle')}</div>}
   </div>
 );
@@ -624,7 +625,7 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
                     <Row label="Dates">{bookingDates(b)}</Row>
                     <Row label="Duration">{stayLength(b)}</Row>
                     <Row label="Guests" last={!b.stayId && !b.tourPackageId}>{plural(b.numberOfPeople, 'Person', 'People')}</Row>
-                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{b.numberOfRooms || 1}{b.roomTypeName ? ` × ${b.roomTypeName}` : ''}</Row>}
+                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{isWholeBooking(b) ? WHOLE_NAME : `${b.numberOfRooms || 1}${b.roomTypeName ? ` × ${b.roomTypeName}` : ''}`}</Row>}
                     {b.mealPlan && <Row label="Meals">{mealLabel(b.mealPlan)}{b.pricing?.mealsTotal ? ` (${formatMoney(b.pricing.mealsTotal)})` : ''}</Row>}
                     {(b.stayId || b.tourPackageId) && <Row label={b.tourPackageId ? 'Package Cost' : 'Stay Cost'} last>{formatMoney(b.pricing?.stayTotal)}</Row>}
                   </div>
@@ -930,11 +931,14 @@ const NewBookingModal = ({ onClose, onCreated }) => {
                 <Labelled label={form.stayId ? 'Check-out *' : 'Until *'}><input type="date" className={M_INPUT} value={form.checkOutDate} min={addDaysInput(form.checkInDate, 1)} onChange={(e) => set({ checkOutDate: e.target.value })} required /></Labelled>
                 <Labelled label="Travellers *"><input type="number" min="1" max="50" className={M_INPUT} value={form.numberOfPeople} onChange={(e) => set({ numberOfPeople: e.target.value })} required /></Labelled>
                 <Labelled label="Rooms"><input type="number" min="1" max="20" className={M_INPUT} placeholder={form.stayId ? 'Auto' : 'No stay'} disabled={!form.stayId} value={form.stayId ? form.numberOfRooms : ''} onChange={(e) => set({ numberOfRooms: e.target.value })} /></Labelled>
-                {chosenStay?.roomTypes?.length > 0 && (
+                {(chosenStay?.roomTypes?.length > 0 || chosenStay?.wholeProperty) && (
                   <Labelled label="Room type">
                     <select className={M_INPUT} value={form.roomTypeId} onChange={(e) => set({ roomTypeId: e.target.value })}>
-                      <option value="">{chosenStay.roomTypes[0].name} (first)</option>
-                      {chosenStay.roomTypes.slice(1).map((r) => <option key={r._id} value={r._id}>{r.name} ({formatMoney(r.pricePerNight)}/night)</option>)}
+                      <option value="">{chosenStay.roomTypes?.length ? `${chosenStay.roomTypes[0].name} (first)` : `${WHOLE_NAME} (up to ${chosenStay.wholeProperty.maxGuests} guests)`}</option>
+                      {(chosenStay.roomTypes || []).slice(1).map((r) => <option key={r._id} value={r._id}>{r.name} ({formatMoney(r.pricePerNight)}/night)</option>)}
+                      {chosenStay.wholeProperty && chosenStay.roomTypes?.length > 0 && (
+                        <option value={chosenStay.wholeProperty._id}>{WHOLE_NAME} (up to {chosenStay.wholeProperty.maxGuests} guests, {formatMoney(chosenStay.wholeProperty.pricePerNight)}/night)</option>
+                      )}
                     </select>
                   </Labelled>
                 )}
