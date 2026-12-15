@@ -11,14 +11,15 @@ import {
 import { cancelBookingFlow, removeBookingFlow } from '../utils/bookingActions';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { budgetName, budgetOf, budgetRange } from '../utils/budgets';
 
 const loadTrips = () => packageAPI.getUserPackages().then((r) => r.data);
 const loadCategories = () => userAPI.getStayCategories().then((r) => r.data);
 
 const COLLECTIONS = [
-  { id: 'basic', title: 'Basic Collection', price: 'Under ₹1,500 / night', image: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=800&q=80' },
-  { id: 'premium', title: 'Premium Collection', price: '₹1,500 - ₹3,000 / night', image: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80' },
-  { id: 'luxury', title: 'Luxury Collection', price: '₹3,000+ / night', image: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=800&q=80' }
+  { id: 'basic', title: 'Budget Stays', price: budgetRange('basic'), image: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=800&q=80' },
+  { id: 'premium', title: 'Comfort Stays', price: budgetRange('premium'), image: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80' },
+  { id: 'luxury', title: 'Luxury Stays', price: budgetRange('luxury'), image: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=800&q=80' }
 ];
 
 // "₹1,500 - ₹2,000 / night" from the stays actually listed in that collection.
@@ -51,7 +52,7 @@ const Fact = ({ label, children }) => (
 
 const JourneyCard = ({ pkg, onChanged }) => {
   const title = bookingTitle(pkg, 'Your Custom Package');
-  const kind = pkg.tourPackageId ? 'Predefined Package' : pkg.stayId?.category || singleItemKind(pkg) || 'Custom Trip';
+  const kind = pkg.tourPackageId ? 'Predefined Package' : (pkg.stayId ? `${budgetName(budgetOf(pkg.stayId.pricePerNight))} stay` : '') || singleItemKind(pkg) || 'Custom Trip';
   const image = pkg.tourPackageId?.image
     ? { image: pkg.tourPackageId.image }
     : pkg.stayId || pkg.transportationId || bookingActivities(pkg)[0];
@@ -254,7 +255,7 @@ const UserDashboard = () => {
         )}
 
         <div>
-          <h2 className="text-2xl font-serif font-bold mb-8">Curated Collections</h2>
+          <h2 className="text-2xl font-serif font-bold mb-8">Stays by Budget</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {COLLECTIONS.map((c) => (
               <Link key={c.id} to={`/category/${c.id}`} className="relative h-64 group rounded-2xl overflow-hidden cursor-pointer bg-gray-900">

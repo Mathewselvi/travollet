@@ -6,6 +6,7 @@ import { formatMoney } from '../utils/format';
 import { firstImage, handleImageError } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import CustomizeCTA from '../components/CustomizeCTA';
 
 const loadPackages = () => tourPackageAPI.getTourPackages().then((response) => response.data);
 
@@ -56,6 +57,7 @@ const Packages = () => {
 
       {/* Packages Grid */}
       <div className="max-w-7xl mx-auto px-6 py-24">
+        <CustomizeCTA className="mb-16" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
           {list.map((pkg) => {
             const stops = pkg.destinations?.length || 1;

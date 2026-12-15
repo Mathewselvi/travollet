@@ -9,6 +9,7 @@ import { datedNote } from '../utils/datedNote';
 import { activityTotal, formatDate, plural } from '../utils/format';
 import { datesQuery } from '../utils/guestDates';
 import { useSavedList } from '../utils/saved';
+import { BUDGETS, budgetOf } from '../utils/budgets';
 
 // The cards of the Stays, Experiences and Bikes & Vehicles pages, with filters, sorting and the visitor's saved
 // ones. With dates the list holds only what is free for them: each card shows the price, has a
@@ -16,9 +17,7 @@ import { useSavedList } from '../utils/saved';
 
 const STAY_FILTERS = [
   { id: 'all', label: 'All' },
-  { id: 'basic', label: 'Basic', test: (s) => s.category === 'basic' },
-  { id: 'premium', label: 'Premium', test: (s) => s.category === 'premium' },
-  { id: 'luxury', label: 'Luxury', test: (s) => s.category === 'luxury' }
+  ...BUDGETS.map((band) => ({ id: band.id, label: band.name, test: (s) => budgetOf(s.pricePerNight) === band.id }))
 ];
 const ACTIVITY_FILTERS = [
   { id: 'all', label: 'All' },

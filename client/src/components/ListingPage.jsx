@@ -13,6 +13,7 @@ import { datesInAddress, datesQuery, forgetDates, knownDates, rememberDates, sam
 import { userAPI } from '../utils/api';
 import FindStayPicks from './findStay/FindStayPicks';
 import { searchFromAddress } from './findStay/useFindStay';
+import CustomizeCTA from './CustomizeCTA';
 
 // The AI's picks for a "Find my stay" search (Stays page only).
 const loadPicks = (search) => userAPI.findMyStay(search).then((r) => r.data);
@@ -84,6 +85,8 @@ const Listing = ({ meta, imageKey, fallback, title, subtitle, cta, heading, load
             </Link>
           </div>
         )}
+
+        <CustomizeCTA to={`/customize${datesQuery(dates)}`} />
 
         <div className="flex items-center gap-4 mb-8 mt-16">
           <h2 className="text-3xl font-serif font-bold text-black">{aiSearch ? `More ${heading.charAt(0).toLowerCase()}${heading.slice(1)}` : heading}</h2>

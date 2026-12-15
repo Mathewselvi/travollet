@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { budgetOf } = require('../utils/budgets');
 
 const PROPERTY_TYPES = ['homestay', 'resort', 'hotel', 'cottage', 'villa', 'tent', 'treehouse', 'bungalow'];
 const MEAL_PLANS = ['breakfast', 'half_board', 'full_board'];
@@ -73,10 +74,12 @@ const staySchema = new mongoose.Schema({
     trim: true,
     maxlength: 100
   },
+  // Budget group (basic = Budget, premium = Comfort, luxury = Luxury), set from the price on every
+  // save: see utils/budgets.js.
   category: {
     type: String,
-    required: true,
-    enum: ['basic', 'premium', 'luxury']
+    enum: ['basic', 'premium', 'luxury'],
+    default: 'basic'
   },
   propertyType: optionalEnum(PROPERTY_TYPES),
   pricePerNight: {
@@ -196,6 +199,7 @@ staySchema.pre('validate', function syncFromRoomTypes() {
     this.totalRooms = 1;
     if (typeof whole.costPerNight === 'number') this.costPerNight = whole.costPerNight;
   }
+  this.category = budgetOf(this.pricePerNight);
   // Calendar entries from before the stay had rooms belong to its first room (or to the full
   // property when it has no rooms).
   const first = rooms.length ? rooms[0]._id : whole && whole._id;

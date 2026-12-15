@@ -68,6 +68,14 @@ const connectDB = () => {
   if (!process.env.MONGODB_URI) return Promise.reject(new Error('MONGODB_URI is not set'));
   if (!connecting) {
     connecting = mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 })
+      .then(() => {
+        // Stays saved before budget groups followed the price get the group for their price.
+        // Three quick updates once per start; a failure here never stops the server.
+        const Stay = require('./models/Stay');
+        const { BUDGET_IDS, budgetFilter } = require('./utils/budgets');
+        Promise.all(BUDGET_IDS.map((id) => Stay.updateMany({ ...budgetFilter(id), category: { $ne: id } }, { $set: { category: id } })))
+          .catch((error) => console.warn('[DB] Budget groups not updated:', error.message));
+      })
       .catch((error) => {
         connecting = null;
         throw error;

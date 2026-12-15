@@ -15,8 +15,7 @@ const Experiences = () => (
     subtitle="Jeep safaris, tea estates, treks and boat rides. Open one to see the price for your group and send a request."
     cta={{
       title: 'Know your dates?',
-      text: 'See which experiences have places while you are in Munnar, priced for your group.',
-      link: { text: 'Planning the whole trip?', label: 'Start Customizing Now', to: '/customize' }
+      text: 'See which experiences have places while you are in Munnar, priced for your group.'
     }}
     heading="Things to Do in Munnar"
     load={loadExperiences}

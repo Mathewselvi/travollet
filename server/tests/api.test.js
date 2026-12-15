@@ -257,9 +257,11 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
   const adminToken = (await call('POST', '/auth/login', { email: 'owner@test.invalid', password: 'owner-password-123' })).data.token;
 
   console.log('\nCatalog');
-  await test('stay categories give honest "from" prices', async () => {
+  await test('stays are grouped by price (Budget under ₹3,000, Comfort to ₹6,999, Luxury from ₹7,000)', async () => {
     const r = await call('GET', '/user/stay-categories');
-    assert.deepEqual(r.data.map((c) => [c.category, c.count, c.minPrice]), [['basic', 1, 1200], ['premium', 1, 2500], ['luxury', 0, null]]);
+    assert.deepEqual(r.data.map((c) => [c.category, c.count, c.minPrice]), [['basic', 2, 1200], ['premium', 0, null], ['luxury', 0, null]]);
+    assert.deepEqual((await call('GET', '/user/stays/basic')).data.map((s) => s.category).sort(), ['basic', 'basic']);
+    assert.equal((await call('GET', '/user/stays/premium')).data.length, 0);
   });
   await test('stays list knows rooms needed for a group of 5', async () => {
     const r = await call('GET', `/user/stays/all?checkIn=${day(10)}&checkOut=${day(12)}&guests=5`);
@@ -417,7 +419,12 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     const r = await call('POST', '/admin/stays', { name: 'Hill View', category: 'luxury', pricePerNight: 6000, maxOccupancy: 2, location: 'Pothamedu', role: 'x', _id: '000000000000000000000000' }, adminToken);
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.notEqual(r.data.item._id, '000000000000000000000000');
-    assert.equal((await call('PUT', `/admin/stays/${r.data.item._id}`, { category: 'gold' }, adminToken)).status, 400);
+    assert.equal(r.data.item.category, 'premium', 'the price decides the group, not what is sent');
+    assert.equal((await call('PUT', `/admin/stays/${r.data.item._id}`, { category: 'gold' }, adminToken)).status, 200);
+    assert.equal((await Stay.findById(r.data.item._id)).category, 'premium');
+    assert.equal((await call('PUT', `/admin/stays/${r.data.item._id}`, { pricePerNight: 9000 }, adminToken)).status, 200);
+    assert.equal((await Stay.findById(r.data.item._id)).category, 'luxury', 'a new price moves it to its group');
+    assert.equal((await call('PUT', `/admin/stays/${r.data.item._id}`, { maxOccupancy: 'many' }, adminToken)).status, 400);
     assert.equal((await call('DELETE', `/admin/stays/${r.data.item._id}`, undefined, adminToken)).data.message, 'Stay deleted');
   });
   await test('deleting a stay that bookings use hides it instead', async () => {
@@ -1036,7 +1043,7 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal(details.mealPlans[0].costPerPerson, undefined);
     assert.deepEqual(details.area, { lat: 10.08, lng: 77.06 }, 'only the area, about a kilometre');
     assert.equal(details.teamNote, 'Best sunrise view we know');
-    const list = (await call('GET', '/user/stays/luxury')).data;
+    const list = (await call('GET', '/user/stays/all')).data;
     assert.equal(list.find((s) => s._id === villaId).name, 'Hilltop bungalow near Pothamedu');
     assert.doesNotMatch(JSON.stringify(list), /Misty Ridge|Pothamedu View Road|Joseph|9447/);
   });
@@ -1100,7 +1107,7 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     const valley = r.data.options.find((o) => o.name === 'Valley Room');
     assert.equal(valley.freeRooms, 0); assert.equal(valley.available, false);
     assert.equal(r.data.options.find((o) => o.name === 'Family Suite').available, true);
-    const listed = (await call('GET', `/user/stays/luxury?checkIn=${day(240)}&checkOut=${day(241)}&guests=2`)).data.find((s) => s._id === villaId);
+    const listed = (await call('GET', `/user/stays/all?checkIn=${day(240)}&checkOut=${day(241)}&guests=2`)).data.find((s) => s._id === villaId);
     assert.equal(listed.available, true); assert.equal(listed.quote.roomTypeName, 'Family Suite');
     const again = await call('POST', '/packages/request', { stayId: villaId, roomTypeId: valleyId, numberOfPeople: 2, checkInDate: day(240), checkOutDate: day(241), phone: '9847012345' }, ashaToken);
     assert.equal(again.status, 400); assert.match(again.data.message, /No rooms available in Valley Room at Hilltop bungalow near Pothamedu/);
@@ -1345,7 +1352,7 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     let pub = (await call('GET', `/reviews?type=stay&item=${villaId}`)).data;
     assert.equal(pub.count, 1); assert.equal(pub.average, 5); assert.equal(pub.reviews[0].name, 'Asha K.');
     assert.equal(pub.reviews[0].booking, undefined); assert.equal(pub.distribution[5], 1);
-    const listed = (await call('GET', '/user/stays/luxury')).data.find((s) => s._id === villaId);
+    const listed = (await call('GET', '/user/stays/all')).data.find((s) => s._id === villaId);
     assert.equal(listed.rating, 5); assert.equal(listed.reviewCount, 1);
     await call('POST', `/reviews/booking/${token}`, { reviews: [{ itemType: 'stay', item: villaId, rating: 4 }] });
     pub = (await call('GET', `/reviews?type=stay&item=${villaId}`)).data;
@@ -1471,7 +1478,7 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     const villa = await call('POST', '/admin/stays', { name: 'Cloud Villa', category: 'luxury', location: 'Anachal', roomTypes: [], wholeProperty: { pricePerNight: 8000, maxGuests: 12 } }, adminToken);
     assert.equal(villa.status, 201, JSON.stringify(villa.data));
     assert.equal(villa.data.item.pricePerNight, 8000); assert.equal(villa.data.item.maxOccupancy, 12); assert.equal(villa.data.item.totalRooms, 1);
-    const listed = (await call('GET', `/user/stays/luxury?checkIn=${day(335)}&checkOut=${day(336)}&guests=12`)).data.find((s) => s._id === villa.data.item._id);
+    const listed = (await call('GET', `/user/stays/all?checkIn=${day(335)}&checkOut=${day(336)}&guests=12`)).data.find((s) => s._id === villa.data.item._id);
     assert.ok(listed); assert.equal(listed.quote.roomTypeName, 'Full Property'); assert.equal(listed.quote.total, 8000);
     const cal = await call('GET', `/admin/stays/${villa.data.item._id}/calendar?month=${day(335).slice(0, 7)}`, undefined, adminToken);
     assert.deepEqual(cal.data.stay.rooms.map((u) => u.name), ['Full Property']);

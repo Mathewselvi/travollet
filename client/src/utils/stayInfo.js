@@ -51,7 +51,7 @@ const placeName = (location) => {
 // The line under the stay's name, and what is left to say in "About this Stay".
 export const stayIntro = (stay) => splitIntro(stay.description, `Experience comfort amidst the serene hills of ${placeName(stay.location)}.`);
 
-const ROOMS = { luxury: 'Luxury Rooms', premium: 'Premium Rooms', basic: 'Cosy Rooms' };
+const ROOMS = { luxury: 'Luxury Rooms', premium: 'Comfortable Rooms', basic: 'Cosy Rooms' };
 
 // Three highlights on the photo, from what the stay really has.
 export const stayHighlights = (stay) => {

@@ -1,5 +1,6 @@
 const { dayNumber } = require('./dates');
 const { wholeUnit } = require('./stayRates');
+const { budgetOf } = require('./budgets');
 
 // What guests may see of stays, vehicles and experiences. Everything goes through a list of allowed
 // fields, so a new private field (an owner's phone, our buying price) can never leak by mistake.
@@ -117,6 +118,8 @@ const publicStay = (doc, { reveal = false, revealPhone = false } = {}) => {
   if (!stay || typeof stay !== 'object') return stay;
   const result = copy(stay, STAY_FIELDS);
   result.name = reveal ? stay.name : guestStayName(stay);
+  // The budget group always follows the price (older stays may still have a group chosen by hand).
+  if (typeof stay.pricePerNight === 'number') result.category = budgetOf(stay.pricePerNight);
   if (Array.isArray(stay.roomTypes)) result.roomTypes = stay.roomTypes.map((roomType) => copy(plain(roomType), ROOM_TYPE_FIELDS));
   // The full property is one more choice next to the rooms (`whole: true`), with how many rooms
   // it has, so every page that lists rooms offers it too.

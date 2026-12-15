@@ -21,6 +21,7 @@ import { scrollToElement, scrollToTop } from '../utils/scroll';
 import usePageMeta from '../utils/usePageMeta';
 import { clearTripDraft as clearDraft, readTripDraft as readDraft, writeTripDraft as writeDraft } from '../utils/tripDraft';
 import { WHOLE_NAME, isWholeBooking, roomsText, wholeOf } from '../utils/stayRooms';
+import { BUDGETS, budgetName, budgetOf, budgetRange } from '../utils/budgets';
 import {
   firstGuideStep, GUIDE_STEPS, guideStepDone, guideStepIndex, guideStepLabel, guideWanted, nextGuideStep, rememberGuide
 } from '../utils/plannerGuide';
@@ -28,11 +29,8 @@ import {
 const MAX_NIGHTS = 30;
 const MAX_GUESTS = 50;
 const HERO_IMAGE = 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=2000&auto=format&fit=crop';
-const STYLES = [
-  { id: 'basic', label: 'Basic', desc: 'Essential comfort for explorers.' },
-  { id: 'premium', label: 'Premium', desc: 'Enhanced amenities & style.' },
-  { id: 'luxury', label: 'Luxury', desc: 'Unparalleled opulence.' }
-];
+// Step 1: stays grouped by what a night costs (from each stay's own price: utils/budgets.js).
+const STYLES = BUDGETS.map((band) => ({ id: band.id, label: band.name, desc: budgetRange(band.id) }));
 const STYLE_IDS = STYLES.map((s) => s.id);
 const POINTS = ['Kochi Airport (COK)', 'Aluva Railway Station', 'Ernakulam Junction Railway Station', 'Madurai Airport', 'Coimbatore Airport', 'Other (add details below)'];
 const EMPTY_TRANSFER = {
@@ -96,7 +94,7 @@ const initialForm = (searchParams, trip) => {
   return {
     dates,
     datesConfirmed: Boolean(hasUrlDates || tripDates) && validDates(dates),
-    category: urlStyle || trip.stay?.category || 'basic',
+    category: urlStyle || (trip.stay ? budgetOf(trip.stay.pricePerNight) : ''),
     stayId: trip.stay?._id || '',
     // Chosen on the stay's own page.
     roomTypeId: trip.stay?.chosenRoomTypeId || '',
@@ -148,7 +146,7 @@ const formFromBooking = (pkg) => ({
     rooms: pkg.numberOfRooms ? String(pkg.numberOfRooms) : ''
   },
   datesConfirmed: pkg.checkInDate.slice(0, 10) >= todayInput(),
-  category: STYLE_IDS.includes(pkg.stayId?.category) ? pkg.stayId.category : 'basic',
+  category: pkg.stayId ? budgetOf(pkg.stayId.pricePerNight) : '',
   stayId: pkg.stayId?._id || '',
   roomTypeId: pkg.roomTypeId || '',
   mealPlan: pkg.mealPlan || '',
@@ -430,8 +428,11 @@ const CustomizePage = () => {
   const optionsReady = Boolean(optionsKey) && options.key === optionsKey;
   const stays = optionsReady ? options.stays : [];
   const selectedStay = stays.find((s) => s._id === form.stayId);
-  const style = STYLE_IDS.includes(form.category) ? form.category : (selectedStay?.category || 'basic');
-  const styleStays = stays.filter((s) => s.category === style);
+  // The group chosen, else the chosen stay's, else the first group with stays free on the dates.
+  const style = STYLE_IDS.includes(form.category)
+    ? form.category
+    : (selectedStay ? budgetOf(selectedStay.pricePerNight) : (STYLE_IDS.find((id) => stays.some((s) => budgetOf(s.pricePerNight) === id)) || STYLE_IDS[0]));
+  const styleStays = stays.filter((s) => budgetOf(s.pricePerNight) === style);
   const stayGone = optionsReady && form.stayId && !selectedStay;
   const vehicles = optionsReady ? options.vehicles : [];
   const selectedVehicle = vehicles.find((v) => v._id === form.transportationId);
@@ -746,12 +747,12 @@ const CustomizePage = () => {
             <div id="plan-style" className={`bg-white p-6 md:p-8 rounded-2xl shadow-xl border mb-12 transition-all duration-500 ${guided('stay') ? GUIDED : 'border-gray-100'}`}>
               <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 mb-8">
                 <span className="bg-black text-white text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">Step 1</span>
-                <h2 className="text-2xl font-bold text-center font-serif text-black">Choose Your Travel Style</h2>
+                <h2 className="text-2xl font-bold text-center font-serif text-black">Choose Your Budget</h2>
                 <button type="button" onClick={changeDates} className="py-2 -my-2 text-xs text-gray-500 underline md:ml-4 hover:text-black">Change Dates</button>
                 {!guideOpen && <button type="button" onClick={openGuide} className="py-2 -my-2 text-xs text-gray-500 underline hover:text-black">How it works</button>}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6" role="group" aria-label="Travel style">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6" role="group" aria-label="Budget per night">
                 {STYLES.map((s) => {
                   const active = style === s.id;
                   return (
@@ -766,7 +767,7 @@ const CustomizePage = () => {
                     >
                       <span className="block font-bold text-xl mb-2">{s.label}</span>
                       <span className={`block text-sm font-bold uppercase tracking-wider mb-3 ${active ? 'text-gold' : 'text-gray-500'}`}>
-                        {optionsReady ? priceRange(stays.filter((stay) => stay.category === s.id)) : '…'}
+                        {optionsReady ? priceRange(stays.filter((stay) => budgetOf(stay.pricePerNight) === s.id)) : '…'}
                       </span>
                       <span className={`block text-sm ${active ? 'text-gray-300' : 'text-gray-500'}`}>{s.desc}</span>
                     </button>
@@ -799,10 +800,23 @@ const CustomizePage = () => {
                         </Notice>
                       )}
                       {styleStays.length === 0 ? (
-                        <p className="text-center py-8 text-gray-500 italic">
-                          No {style} stays are free for these dates and group. Try another travel style, other dates, or{' '}
-                          <Link to="/contact" className="underline hover:text-black">ask us</Link>.
-                        </p>
+                        <div className="text-center py-8 text-gray-500">
+                          <p className="italic">
+                            No {budgetName(style).toLowerCase()} stays are free for these dates and group. Try another budget, other dates, or{' '}
+                            <Link to="/contact" className="underline hover:text-black">ask us</Link>.
+                          </p>
+                          {/* The groups that do have stays, one tap away. */}
+                          <div className="mt-4 flex flex-wrap justify-center gap-3">
+                            {STYLES.filter((s) => s.id !== style).map((s) => {
+                              const count = stays.filter((stay) => budgetOf(stay.pricePerNight) === s.id).length;
+                              return count > 0 && (
+                                <button key={s.id} type="button" onClick={() => update({ category: s.id })} className="rounded-full border border-black px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-black hover:text-white">
+                                  See {s.label} stays ({count})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                           {styleStays.map((stay) => {

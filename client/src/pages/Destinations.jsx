@@ -5,6 +5,7 @@ import { userAPI } from '../utils/api';
 import { firstImage, handleImageError } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import CustomizeCTA from '../components/CustomizeCTA';
 
 const loadDestinations = () => userAPI.getDestinations().then((r) => r.data);
 
@@ -55,6 +56,7 @@ const Destinations = () => {
       />
 
       <div className="max-w-7xl mx-auto px-6 py-24">
+        <CustomizeCTA className="mb-16" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
           {list.map((place) => (
             <Link key={place._id} to={`/destinations/${place._id}`} className="group cursor-pointer block">

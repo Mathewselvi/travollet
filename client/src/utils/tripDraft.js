@@ -1,4 +1,5 @@
 import { todayInput } from './format';
+import { budgetOf } from './budgets';
 
 // The trip being built on the Plan Your Trip page, saved per browser tab so it survives
 // logging in, refreshing and visiting a stay's or experience's own page.
@@ -42,7 +43,8 @@ export const addToTripDraft = ({ stay, transportation, activity, removeActivityI
   if (!draft || draft.editingId) return;
   if (stay) {
     draft.stayId = stay._id;
-    draft.category = stay.category || draft.category;
+    // The budget group of the stay, from its price, so the planner opens on it.
+    if (typeof stay.pricePerNight === 'number') draft.category = budgetOf(stay.pricePerNight);
     // The room and meals picked on the stay's page.
     draft.roomTypeId = stay.chosenRoomTypeId || '';
     draft.mealPlan = stay.chosenMealPlan || '';

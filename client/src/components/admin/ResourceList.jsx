@@ -10,6 +10,7 @@ import { toast } from '../../utils/toast';
 import { daysInRange, daysSince, formatDate, formatMoney, timeAgo, todayInput } from '../../utils/format';
 import { handleImageError, optimizedImage } from '../../utils/images';
 import useAsync from '../../utils/useAsync';
+import { budgetName } from '../../utils/budgets';
 
 const loadList = (path) => catalogAPI.list(path).then((r) => r.data);
 
@@ -20,7 +21,7 @@ const PLACE = { 'Hidden Gem': 'bg-purple-50 text-purple-700 border-purple-100', 
 const firstImage = (item, key) => (Array.isArray(item[key]) ? item[key][0] : item[key]);
 
 const Cell = ({ column, item, resource }) => {
-  const value = item[column.key];
+  const value = typeof column.value === 'function' ? column.value(item) : item[column.key];
   switch (column.type) {
     case 'name': {
       const sub = column.subFormat ? column.subFormat(item) : item[column.sub];
@@ -35,7 +36,7 @@ const Cell = ({ column, item, resource }) => {
       );
     }
     case 'category':
-      return <span className={`inline-flex px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${CATEGORY[value] || 'bg-gray-100 text-gray-700'}`}>{value}</span>;
+      return <span className={`inline-flex px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${CATEGORY[value] || 'bg-gray-100 text-gray-700'}`}>{budgetName(value) || value}</span>;
     case 'place':
       return <span className={`px-2 py-1 rounded text-xs font-medium border ${PLACE[value] || 'bg-gray-50 text-gray-700 border-gray-100'}`}>{value}</span>;
     case 'money': {

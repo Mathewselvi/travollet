@@ -11,6 +11,8 @@ import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
 import usePageMeta from '../utils/usePageMeta';
+import { budgetRange } from '../utils/budgets';
+import CustomizeCTA from '../components/CustomizeCTA';
 
 const unsplash = (photo) => `https://images.unsplash.com/photo-${photo}?q=80&w=1200&auto=format&fit=crop`;
 
@@ -79,28 +81,28 @@ const ServiceCard = ({ service, image, copy }) => {
 const CATEGORIES = [
   {
     id: 'basic',
-    tag: 'Essential',
-    title: 'Basic Explorer',
-    text: 'Perfect for adventurers who value experiences over extravagance. Authentic and grounded.',
-    cta: 'Explore Basic',
+    tag: budgetRange('basic'),
+    title: 'Budget Stays',
+    text: 'Homestays and cosy cottages for travellers who spend on experiences. Simple, clean and real.',
+    cta: 'See Budget Stays',
     image: 'home_category_basic',
     fallback: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=4000&auto=format&fit=crop'
   },
   {
     id: 'premium',
-    tag: 'Elevated',
-    title: 'Premium Comfort',
-    text: 'A perfect balance of comfort and adventure. Carefully selected stays with enhanced amenities.',
-    cta: 'Explore Premium',
+    tag: budgetRange('premium'),
+    title: 'Comfort Stays',
+    text: 'The sweet spot: resorts and cottages with views, good rooms and more on site, at a fair price.',
+    cta: 'See Comfort Stays',
     image: 'home_category_premium',
     fallback: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1335&auto=format&fit=crop'
   },
   {
     id: 'luxury',
-    tag: 'Exclusive',
-    title: 'Luxury Elite',
-    text: 'Unparalleled service and world-class accommodations. For those who seek the extraordinary.',
-    cta: 'Explore Luxury',
+    tag: budgetRange('luxury'),
+    title: 'Luxury Stays',
+    text: 'Pools, villas and the best views in Munnar, with service to match. For a trip to remember.',
+    cta: 'See Luxury Stays',
     image: 'home_category_luxury',
     fallback: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1287&auto=format&fit=crop'
   }
@@ -121,7 +123,7 @@ const StyleCard = ({ category, image, index, copy }) => (
     <div className="absolute inset-0">
       <img
         src={optimizedImage(image, 1000)}
-        alt={category.id.charAt(0).toUpperCase() + category.id.slice(1)}
+        alt={category.title}
         loading="lazy"
         decoding="async"
         onError={hideBrokenImage}
@@ -305,6 +307,8 @@ const HomePage = () => {
               View All <span className="ml-2">&rarr;</span>
             </Link>
           </div>
+
+          <CustomizeCTA className="mt-12 md:mt-16 reveal-on-scroll" />
         </div>
       </section>
 

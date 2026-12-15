@@ -11,6 +11,10 @@
 //   AI_MODEL         optional, to change the model
 // Without a key, or if the AI is slow or answers badly, the caller uses plain reasons instead.
 
+const { BUDGETS } = require('./budgets');
+
+const budgetName = (id) => (BUDGETS.find((b) => b.id === id) || {}).name || 'stay';
+
 const DEFAULT_MODELS = { gemini: 'gemini-3.5-flash-lite', claude: 'claude-haiku-5-5' };
 const TIMEOUT_MS = 9000;
 const MAX_REASON = 200;
@@ -57,7 +61,7 @@ const promptFor = ({ wishes, guests, nights, dated, shortlist, labels, count }) 
   const lines = shortlist.map((entry, index) => {
     const s = entry.item;
     const facts = [
-      `${s.propertyType || 'stay'}, ${s.category}`,
+      `${s.propertyType || 'stay'}, ${budgetName(s.category)} budget`,
       s.area || s.location ? `area: ${clip(s.area || s.location, 60)}` : '',
       `${entry.overBy ? `₹${entry.nightly} per night for the group (₹${entry.overBy} over budget)` : `₹${entry.nightly} per night for the group`}`,
       `${s.roomsNeeded || 1} room(s)`,

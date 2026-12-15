@@ -27,7 +27,7 @@ const { aiPicks } = require('../utils/aiPicker');
 
 const router = express.Router();
 
-const CATEGORIES = ['basic', 'premium', 'luxury'];
+const { BUDGET_IDS: CATEGORIES, budgetOf, budgetFilter } = require('../utils/budgets');
 const MAX_CALENDAR_MONTHS_AHEAD = 18;
 
 // Optional ?checkIn&checkOut on listing pages. Bad or missing dates just mean "no date filter".
@@ -94,7 +94,7 @@ const roomOptions = (stay, freeUnits, nights, guests) => freeUnits
   .sort((a, b) => Number(b.available) - Number(a.available) || a.total - b.total);
 
 
-// Stays in a category ('all' for every category). With dates, each stay gets the cheapest room
+// Stays in a budget group ('all' for every stay; groups by price, see utils/budgets.js). With dates, each stay gets the cheapest room
 // type that fits the travellers (`quote`), `freeRooms` and `roomsNeeded`, and stays that can't
 // fit the group are left out, or with ?includeFull=1 kept with `available: false`, so guests
 // see them and can ask us for something similar.
@@ -104,7 +104,7 @@ router.get('/stays/:category', async (req, res) => {
     return res.status(400).json({ message: 'Invalid category' });
   }
 
-  const filter = { isActive: true, ...(category === 'all' ? {} : { category }) };
+  const filter = { isActive: true, ...(category === 'all' ? {} : budgetFilter(category)) };
   const stays = await Stay.find(filter).select('+coordinates').sort({ pricePerNight: 1 }).lean();
   const guests = optionalGuests(req.query.guests);
   const dates = optionalDates(req.query);
@@ -244,13 +244,15 @@ router.post(
 
 // Lowest price and number of stays per category, for honest "from ₹…" labels.
 router.get('/stay-categories', async (req, res) => {
-  const rows = await Stay.aggregate([
-    { $match: { isActive: true } },
-    { $group: { _id: '$category', count: { $sum: 1 }, minPrice: { $min: '$pricePerNight' }, maxPrice: { $max: '$pricePerNight' } } }
-  ]);
+  const prices = (await Stay.find({ isActive: true }).select('pricePerNight').lean()).map((s) => s.pricePerNight || 0);
   res.json(CATEGORIES.map((category) => {
-    const row = rows.find((r) => r._id === category);
-    return { category, count: row?.count || 0, minPrice: row?.minPrice ?? null, maxPrice: row?.maxPrice ?? null };
+    const inGroup = prices.filter((price) => budgetOf(price) === category);
+    return {
+      category,
+      count: inGroup.length,
+      minPrice: inGroup.length ? Math.min(...inGroup) : null,
+      maxPrice: inGroup.length ? Math.max(...inGroup) : null
+    };
   }));
 });
 

@@ -9,24 +9,26 @@ import { datesQuery, knownDates } from '../utils/guestDates';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { budgetRange } from '../utils/budgets';
+import CustomizeCTA from '../components/CustomizeCTA';
 
 const CATEGORY_INFO = {
   basic: {
-    name: 'Basic Collection',
-    budget: 'Under ₹1,500 / night',
-    description: 'Essential comfort for the budget-conscious traveler.',
+    name: 'Budget Stays',
+    budget: budgetRange('basic'),
+    description: 'Homestays and cosy cottages for travellers who spend on experiences.',
     image: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80'
   },
   premium: {
-    name: 'Premium Collection',
-    budget: '₹1,500 - ₹3,000 / night',
-    description: 'Elevated experiences with superior amenities and style.',
+    name: 'Comfort Stays',
+    budget: budgetRange('premium'),
+    description: 'Resorts and cottages with views, good rooms and more on site, at a fair price.',
     image: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80'
   },
   luxury: {
-    name: 'Luxury Collection',
-    budget: '₹3,000+ / night',
-    description: 'Unparalleled opulence and world-class service.',
+    name: 'Luxury Stays',
+    budget: budgetRange('luxury'),
+    description: 'Pools, villas and the best views in Munnar, with service to match.',
     image: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80'
   }
 };
@@ -43,7 +45,7 @@ const loadCategory = ([category, dates]) => Promise.all([
 }));
 
 // "₹1,200 - ₹2,800 / night" from the stays actually listed, so the range is always right.
-const budgetRange = (stays, fallback) => {
+const listedRange = (stays, fallback) => {
   const prices = (stays || []).map((s) => Number(s.pricePerNight)).filter((p) => p > 0);
   if (!prices.length) return fallback;
   const low = Math.min(...prices);
@@ -78,7 +80,7 @@ const CategoryPage = () => {
   const { trip } = useTrip();
   const dates = knownDates(trip);
   const { data, loading, error } = useAsync(categoryInfo ? [category, dates] : null, loadCategory);
-  usePageMeta(categoryInfo ? `${categoryInfo.name} stays` : 'Stays', categoryInfo?.description);
+  usePageMeta(categoryInfo ? `${categoryInfo.name} in Munnar` : 'Stays', categoryInfo?.description);
 
   if (!categoryInfo) return <Navigate to="/customize" replace />;
 
@@ -146,27 +148,19 @@ const CategoryPage = () => {
         {/* Room above for the logo and below for the card that overlaps the photo (the text stays where it
             was on laptops); on short screens the photo grows rather than hiding the title or the budget. */}
         <div className="relative z-10 min-h-[60vh] flex flex-col justify-center items-center text-center text-white px-6 pt-[calc(9.5rem+env(safe-area-inset-top,0px))] pb-24">
-          <span className="text-sm font-bold uppercase tracking-[0.3em] mb-4">Curated Collection</span>
+          <span className="text-sm font-bold uppercase tracking-[0.3em] mb-4">Stays by Budget</span>
           <h1 className="text-5xl md:text-7xl font-serif font-bold mb-6">{categoryInfo.name}</h1>
           <p className="text-xl md:text-2xl font-light opacity-90 max-w-2xl mx-auto mb-8 font-serif italic">
             &quot;{categoryInfo.description}&quot;
           </p>
           <div className="inline-block px-6 py-2 border border-white/30 rounded-full bg-white/10 lg:bg-transparent lg:backdrop-blur-md text-sm">
-            Budget Range: {budgetRange(data?.stays, categoryInfo.budget)}
+            Budget Range: {listedRange(data?.stays, categoryInfo.budget)}
           </div>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-6 -mt-20 relative z-10">
-        <div className="bg-white rounded-2xl shadow-xl p-8 mb-12 flex flex-col md:flex-row items-center justify-between gap-6 border border-gray-100">
-          <div>
-            <h2 className="text-2xl font-serif font-bold mb-2 text-black">Ready to design your journey?</h2>
-            <p className="text-gray-600">Combine these exclusive stays and activities into a custom itinerary.</p>
-          </div>
-          <Link to={`/customize?category=${category}`} className="btn-unified whitespace-nowrap bg-black text-white hover:bg-gray-800">
-            Start Customizing Now
-          </Link>
-        </div>
+        <CustomizeCTA to={`/customize?category=${category}`} className="mb-12" />
 
         {error && !data ? (
           <div className="text-center py-20">

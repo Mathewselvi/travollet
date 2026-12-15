@@ -1,4 +1,5 @@
 import { GROUPS } from '../../utils/groups';
+import { budgetOf } from '../../utils/budgets';
 
 // Everything the admin can add and edit, described once. The list page and the form are
 // generated from these descriptions, so every type behaves the same way.
@@ -56,14 +57,14 @@ export const RESOURCES = [
     active: { title: 'Available for Booking', text: 'Unchecking this removes the stay from customer search results.' },
     columns: [
       { key: 'name', label: 'Property', type: 'name', image: 'images', subFormat: (item) => [item.displayName && `Guests see "${item.displayName}"`, item.location].filter(Boolean).join(' · ') },
-      { key: 'category', label: 'Category', type: 'category' },
+      { key: 'category', label: 'Budget', type: 'category', value: (item) => budgetOf(item.pricePerNight) },
       { key: 'pricePerNight', label: 'Price', type: 'money', unit: 'night', costKey: 'costPerNight' },
       { key: 'totalRooms', label: 'Rooms', type: 'number' },
       { key: 'availabilityUpdatedAt', label: 'Calendar', type: 'checked' },
       { key: 'isActive', label: 'Status', type: 'active' }
     ],
     sections: [
-      { title: 'Basic Information', cols: 2, fields: ['name', 'displayName', 'category', 'propertyType', 'location', 'distanceKm', 'driveMinutes'] },
+      { title: 'Basic Information', cols: 2, fields: ['name', 'displayName', 'propertyType', 'location', 'distanceKm', 'driveMinutes'] },
       { title: 'Property Details', cols: 1, fields: ['description', 'amenities', 'images'] },
       { title: 'Full Property', cols: 1, note: 'Some places rent the whole property to one group (all rooms, extra beds included). Choose No if they only rent rooms.', fields: ['wholeProperty'] },
       { title: 'Rooms', cols: 1, note: 'One card for each kind of room, with how many rooms of that kind there are: for example Deluxe Room × 4 and Superior Room × 2. Guests pick the room, and the calendar keeps track of each kind. Leave it empty if the place is only rented as a full property.', fields: ['roomTypes'] },
@@ -75,7 +76,6 @@ export const RESOURCES = [
     fields: [
       { name: 'name', label: 'Property Name', type: 'text', required: true, full: true, placeholder: 'e.g. Tea Valley Resort', hint: 'The real name. Guests see it once their booking is confirmed.' },
       { name: 'displayName', label: 'Name Guests See', type: 'text', full: true, placeholder: 'e.g. Misty Valley Cottages, Chinnakanal', hint: 'Optional. Shown instead of the real name until you confirm, so guests can\'t look the owner up and book around you.' },
-      { name: 'category', label: 'Category', type: 'select', required: true, default: 'basic', options: [{ value: 'basic', label: 'Basic' }, { value: 'premium', label: 'Premium' }, { value: 'luxury', label: 'Luxury' }] },
       { name: 'propertyType', label: 'Property Type', type: 'select', options: choices(PROPERTY_TYPES) },
       { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'e.g. Chithirapuram, Munnar', hint: 'The area guests see. Keep the exact address for the private section.' },
       { name: 'distanceKm', label: 'Distance from Munnar Town (km)', type: 'number', decimals: true, max: 500, placeholder: 'e.g. 12' },

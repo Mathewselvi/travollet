@@ -13,8 +13,8 @@ const DEFAULTS = [
     { key: 'home_service_jeep', label: 'Home: Jeep Safaris card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1652885363231-b0cb27a13197?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_service_packages', label: 'Home: Packages card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1637066742971-726bee8d9f56?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_service_bikes', label: 'Home: Bike Rentals card (also the Bikes & Vehicles page banner)', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1689600615622-0e6aa9f1a949?q=80&w=1200&auto=format&fit=crop' },
-    { key: 'home_category_basic', label: 'Home: Basic stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=1200&auto=format&fit=crop' },
-    { key: 'home_category_premium', label: 'Home: Premium stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_category_basic', label: 'Home: Budget stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1629813538702-64c925934e19?q=80&w=1200&auto=format&fit=crop' },
+    { key: 'home_category_premium', label: 'Home: Comfort stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_category_luxury', label: 'Home: Luxury stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_philosophy_bg', label: 'Home: about us photo', section: 'Home Page', imageUrl: '/images/about.jpg' },
     { key: 'login_hero_bg', label: 'Login page photo', section: 'Account Pages', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1400&q=80' },
@@ -26,9 +26,9 @@ const DEFAULTS = [
     { key: 'gallery_hero_bg', label: 'Gallery banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1500835556837-99ac94a94552?q=80&w=1920&auto=format&fit=crop' },
     { key: 'about_hero_bg', label: 'About us banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1593693411515-c20261bcad6e?q=80&w=1920&auto=format&fit=crop' },
     { key: 'contact_hero_bg', label: 'Contact banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1506461883276-594a12b11cf3?q=80&w=1920&auto=format&fit=crop' },
-    { key: 'category_basic_hero', label: 'Basic stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=1920&q=80' },
-    { key: 'category_premium_hero', label: 'Premium stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1920&q=80' },
-    { key: 'category_luxury_hero', label: 'Luxury stays banner', section: 'Stay Categories', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1920&q=80' }
+    { key: 'category_basic_hero', label: 'Budget stays banner', section: 'Stays by Budget', imageUrl: 'https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'category_premium_hero', label: 'Comfort stays banner', section: 'Stays by Budget', imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1920&q=80' },
+    { key: 'category_luxury_hero', label: 'Luxury stays banner', section: 'Stays by Budget', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1920&q=80' }
 ];
 
 // Optional videos, kept in the same collection (the address is stored in imageUrl). There is no
