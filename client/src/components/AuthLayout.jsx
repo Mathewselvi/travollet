@@ -1,5 +1,6 @@
 import { useContent } from '../context/hooks';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
+import PasswordInput from './common/PasswordInput';
 
 const inputClass = 'w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-black focus:border-transparent outline-none transition-all text-black';
 
@@ -64,7 +65,9 @@ export const AuthField = ({ id, label, aside, hint, tight = false, ...input }) =
       <label htmlFor={id} className="block text-sm font-medium text-gray-700">{label}</label>
       {aside}
     </div>
-    <input id={id} aria-describedby={hint ? `${id}-hint` : undefined} {...input} className={inputClass} />
+    {input.type === 'password'
+      ? <PasswordInput id={id} aria-describedby={hint ? `${id}-hint` : undefined} {...input} className={inputClass} />
+      : <input id={id} aria-describedby={hint ? `${id}-hint` : undefined} {...input} className={inputClass} />}
     {hint && <p id={`${id}-hint`} className="mt-1 text-xs text-gray-500">{hint}</p>}
   </div>
 );

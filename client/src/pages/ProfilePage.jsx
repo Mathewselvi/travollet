@@ -5,6 +5,7 @@ import { authAPI } from '../utils/api';
 import { toast } from '../utils/toast';
 import { isValidPhone, PHONE_HINT } from '../utils/contact';
 import usePageMeta from '../utils/usePageMeta';
+import PasswordInput from '../components/common/PasswordInput';
 
 const MIN_PASSWORD = 8;
 const labelClass = 'block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2';
@@ -119,17 +120,17 @@ const ProfilePage = () => {
               {user.hasPassword && (
                 <div>
                   <label htmlFor="current-password" className={labelClass}>Current Password</label>
-                  <input id="current-password" type="password" value={passwords.currentPassword} onChange={(e) => setPasswords((p) => ({ ...p, currentPassword: e.target.value }))} className={inputClass} required autoComplete="current-password" />
+                  <PasswordInput id="current-password" value={passwords.currentPassword} onChange={(e) => setPasswords((p) => ({ ...p, currentPassword: e.target.value }))} className={inputClass} required autoComplete="current-password" />
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 <div>
                   <label htmlFor="new-password" className={labelClass}>New Password</label>
-                  <input id="new-password" type="password" value={passwords.newPassword} onChange={(e) => setPasswords((p) => ({ ...p, newPassword: e.target.value }))} className={inputClass} required minLength={MIN_PASSWORD} autoComplete="new-password" />
+                  <PasswordInput id="new-password" value={passwords.newPassword} onChange={(e) => setPasswords((p) => ({ ...p, newPassword: e.target.value }))} className={inputClass} required minLength={MIN_PASSWORD} autoComplete="new-password" />
                 </div>
                 <div>
                   <label htmlFor="confirm-new-password" className={labelClass}>Confirm New Password</label>
-                  <input id="confirm-new-password" type="password" value={passwords.confirm} onChange={(e) => setPasswords((p) => ({ ...p, confirm: e.target.value }))} className={inputClass} required minLength={MIN_PASSWORD} autoComplete="new-password" />
+                  <PasswordInput id="confirm-new-password" value={passwords.confirm} onChange={(e) => setPasswords((p) => ({ ...p, confirm: e.target.value }))} className={inputClass} required minLength={MIN_PASSWORD} autoComplete="new-password" />
                 </div>
               </div>
               <button type="submit" className="btn-unified disabled:opacity-50" disabled={savingPassword}>{savingPassword ? 'Saving...' : 'Save Password'}</button>

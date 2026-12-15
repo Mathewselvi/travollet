@@ -3,6 +3,7 @@ import { useAuth } from '../../context/hooks';
 import { authAPI } from '../../utils/api';
 import { toast } from '../../utils/toast';
 import { BUTTON, CARD, H2, INPUT, LABEL } from './styles';
+import PasswordInput from '../common/PasswordInput';
 
 const MIN_PASSWORD = 8;
 const EMPTY = { currentPassword: '', newPassword: '', confirm: '' };
@@ -106,7 +107,7 @@ const AdminAccount = () => {
             {user.hasPassword && (
               <div>
                 <label htmlFor="account-current-password" className={LABEL}>Current password</label>
-                <input id="account-current-password" type="password" className={INPUT} value={passwords.currentPassword} onChange={setField('currentPassword')} autoComplete="current-password" required />
+                <PasswordInput id="account-current-password" className={INPUT} value={passwords.currentPassword} onChange={setField('currentPassword')} autoComplete="current-password" required />
                 <p className="mt-1 text-xs text-gray-400">
                   Forgot it?{' '}
                   <button type="button" onClick={emailResetLink} disabled={sendingLink} className="inline-block py-2 -my-2 underline hover:text-black disabled:opacity-50">
@@ -118,12 +119,12 @@ const AdminAccount = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
                 <label htmlFor="account-new-password" className={LABEL}>New password</label>
-                <input id="account-new-password" type="password" className={INPUT} value={passwords.newPassword} onChange={setField('newPassword')} minLength={MIN_PASSWORD} autoComplete="new-password" required aria-describedby="account-new-password-hint" />
+                <PasswordInput id="account-new-password" className={INPUT} value={passwords.newPassword} onChange={setField('newPassword')} minLength={MIN_PASSWORD} autoComplete="new-password" required aria-describedby="account-new-password-hint" />
                 <p id="account-new-password-hint" className="mt-1 text-xs text-gray-400">At least {MIN_PASSWORD} characters.</p>
               </div>
               <div>
                 <label htmlFor="account-confirm-password" className={LABEL}>Confirm new password</label>
-                <input id="account-confirm-password" type="password" className={INPUT} value={passwords.confirm} onChange={setField('confirm')} minLength={MIN_PASSWORD} autoComplete="new-password" required />
+                <PasswordInput id="account-confirm-password" className={INPUT} value={passwords.confirm} onChange={setField('confirm')} minLength={MIN_PASSWORD} autoComplete="new-password" required />
               </div>
             </div>
             <div className="flex justify-end pt-6 border-t border-gray-100">

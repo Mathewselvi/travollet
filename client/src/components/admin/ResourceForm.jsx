@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ImageUploader from './ImageUploader';
 import PageLoader from '../ui/PageLoader';
@@ -493,25 +493,67 @@ const Field = ({ field, value, onChange, refs }) => {
   }
 };
 
+// Whether the open form has changes not saved yet (for the "Back" link above the form).
+let pendingChanges = false;
+const confirmLeave = (event) => {
+  if (pendingChanges && !window.confirm('You have changes that are not saved. Leave without saving?')) event.preventDefault();
+};
+
 const FormBody = ({ resource, initial, id, refs }) => {
   const navigate = useNavigate();
   const [values, setValues] = useState(initial);
+  // What was last saved (or loaded), to tell whether there are changes not saved yet.
+  const [savedValues, setSavedValues] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef(null);
+  const closeAfterSave = useRef(false);
   const fieldByName = Object.fromEntries(resource.fields.map((f) => [f.name, f]));
   const set = (name) => (v) => setValues((prev) => ({ ...prev, [name]: v }));
+  const unsaved = JSON.stringify(values) !== JSON.stringify(savedValues);
+  const back = `/admin/${resource.path}`;
+
+  useEffect(() => {
+    pendingChanges = unsaved;
+    return () => { pendingChanges = false; };
+  }, [unsaved]);
+
+  // Closing the tab or reloading with changes not saved: the browser asks first.
+  useEffect(() => {
+    if (!unsaved) return undefined;
+    const warn = (event) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
+
+  // Ctrl + S / Cmd + S saves, as in other editors.
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        closeAfterSave.current = false;
+        formRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const submit = async (event) => {
     event.preventDefault();
+    const close = closeAfterSave.current;
+    closeAfterSave.current = false;
     const problem = validate(resource, values);
     if (problem) return toast.error(problem);
     if (imagesUploading()) return toast.error('A photo is still being added. Please wait a moment, then save.');
     setSaving(true);
     try {
       const payload = toPayload(resource, values);
-      if (id) await catalogAPI.update(resource.path, id, payload);
-      else await catalogAPI.create(resource.path, payload);
+      const { data } = id ? await catalogAPI.update(resource.path, id, payload) : await catalogAPI.create(resource.path, payload);
+      setSavedValues(values);
       toast.success(`${resource.label} saved`);
-      navigate(`/admin/${resource.path}`);
+      if (close) navigate(back);
+      // A new item: keep editing it, now as a saved one.
+      else if (!id && data?.item?._id) navigate(`${back}/${data.item._id}`, { replace: true });
     } catch (error) {
       toast.error(error);
     } finally {
@@ -521,7 +563,7 @@ const FormBody = ({ resource, initial, id, refs }) => {
   };
 
   return (
-    <form onSubmit={submit} className="p-6 md:p-8 space-y-8">
+    <form ref={formRef} onSubmit={submit} className="space-y-8 p-6 pb-0 md:p-8 md:pb-0">
       {resource.sections.map((section) => (
         <div key={section.title}>
           <h2 className={`text-lg font-bold text-black border-b border-gray-100 pb-2 ${section.note ? 'mb-3' : 'mb-6'}`}>{section.title}</h2>
@@ -551,15 +593,37 @@ const FormBody = ({ resource, initial, id, refs }) => {
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-4 pt-6 border-t border-gray-100">
-        <Link to={`/admin/${resource.path}`} className="px-6 py-3 border border-gray-200 text-gray-600 font-bold uppercase tracking-wider text-sm rounded-lg hover:bg-gray-50 transition-colors">Cancel</Link>
-        <button
-          type="submit"
-          disabled={saving}
-          className="px-8 py-3 bg-black text-white font-bold uppercase tracking-wider text-sm rounded-lg hover:bg-gold hover:text-black transition-all shadow-lg hover:shadow-xl disabled:opacity-50"
-        >
-          {saving ? 'Saving...' : `${id ? 'Update' : 'Create'} ${resource.label}`}
-        </button>
+      {/* Always in view at the bottom of the screen, however long the form is. */}
+      <div className="sticky bottom-0 z-20 -mx-6 flex flex-col gap-3 rounded-b-xl border-t border-gray-200 bg-white/95 px-6 py-4 backdrop-blur sm:flex-row sm:items-center sm:justify-between md:-mx-8 md:px-8">
+        <p className="flex items-center gap-2 text-sm" aria-live="polite">
+          {unsaved ? (
+            <><span className="h-2.5 w-2.5 rounded-full bg-amber-500" aria-hidden="true" /><span className="font-medium text-amber-700">Not saved yet</span></>
+          ) : id ? (
+            <><span className="h-2.5 w-2.5 rounded-full bg-green-500" aria-hidden="true" /><span className="text-gray-500">All changes saved</span></>
+          ) : (
+            <span className="text-gray-500">Fill in the form, then save</span>
+          )}
+          <span className="hidden text-xs text-gray-400 lg:inline">· Ctrl + S to save</span>
+        </p>
+        <div className="grid grid-cols-3 gap-2 sm:flex sm:items-center sm:justify-end sm:gap-3">
+          <Link to={back} onClick={confirmLeave} className="px-2 py-3 text-center border border-gray-200 text-gray-600 font-bold uppercase tracking-wide text-[11px] rounded-lg hover:bg-gray-50 transition-colors sm:px-5 sm:tracking-wider sm:text-xs">Cancel</Link>
+          <button
+            type="submit"
+            disabled={saving}
+            onClick={() => { closeAfterSave.current = true; }}
+            className="px-2 py-3 border border-black text-black font-bold uppercase tracking-wide text-[11px] rounded-lg hover:bg-black hover:text-white transition-colors disabled:opacity-50 sm:px-5 sm:tracking-wider sm:text-xs"
+          >
+            Save &amp; Close
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            onClick={() => { closeAfterSave.current = false; }}
+            className="px-2 py-3 bg-black text-white font-bold uppercase tracking-wide text-[11px] rounded-lg hover:bg-gold hover:text-black transition-all shadow-lg disabled:opacity-50 sm:px-6 sm:tracking-wider sm:text-xs"
+          >
+            {saving ? 'Saving…' : <>Save<span className="hidden sm:inline"> Changes</span></>}
+          </button>
+        </div>
       </div>
     </form>
   );
@@ -589,12 +653,12 @@ const ResourceForm = ({ resource }) => {
           <h1 className="text-3xl font-bold text-gray-900">{id ? `Edit ${resource.label}` : `Add New ${resource.label}`}</h1>
           <p className="mt-2 text-sm text-gray-600">{id ? resource.editText : resource.createText}</p>
         </div>
-        <Link to={back} className="text-gray-500 hover:text-black font-medium text-sm flex items-center self-start sm:self-auto">
+        <Link to={back} onClick={confirmLeave} className="text-gray-500 hover:text-black font-medium text-sm flex items-center self-start sm:self-auto">
           <span className="mr-2" aria-hidden="true">←</span> Back to {resource.navLabel}
         </Link>
       </div>
 
-      <div className="bg-white rounded-xl shadow-lg border border-gray-100 overflow-hidden">
+      <div className="bg-white rounded-xl shadow-lg border border-gray-100">
         <FormBody key={item.data?._id || 'new'} resource={resource} id={id} refs={refs.data} initial={toFormValues(resource, item.data)} />
       </div>
     </div>
