@@ -1,8 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play, Sparkles } from 'lucide-react';
-import Marquee from '../components/common/Marquee';
-import BentoGallery from '../components/home/BentoGallery';
 import FindStayForm from '../components/findStay/FindStayForm';
 import useFindStay from '../components/findStay/useFindStay';
 import StoryPhoto from '../components/common/StoryPhoto';
@@ -363,18 +361,6 @@ const HomePage = () => {
             </div>
           </div>
         </div>
-      </section>
-
-      {/* Gallery Section */}
-      <section className="bg-white pt-0 pb-0">
-        <div className="w-full reveal-on-scroll">
-          <BentoGallery />
-        </div>
-      </section>
-
-      {/* Marquee Section */}
-      <section className="bg-white">
-        <Marquee text="#LET THE TRAVEL BEGIN" className="" />
       </section>
     </div>
   );
