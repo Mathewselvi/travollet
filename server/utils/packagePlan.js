@@ -8,7 +8,7 @@ const packageNights = (tourPackage) => Math.max(1, tourPackage.duration?.nights 
 
 // Rooms, dates, activity days and availability for a tour package (with stayId,
 // transportationId and sightseeingIds populated) on a start date for N travellers.
-// Packages use the stay's first room type.
+// Packages use the stay's first room type, without extra beds: their price is per person.
 const planPackage = async (tourPackage, checkInDate, guests, excludePackageId) => {
   const stay = tourPackage.stayId;
   if (!stay || !stay._id) {

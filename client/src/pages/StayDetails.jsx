@@ -192,7 +192,7 @@ const StayPage = ({ id }) => {
             nights={nights}
             selectedId={roomPick || (options ? roomTypeId : null)}
             onSelect={chooseRoom}
-            onPhotos={(roomPhotos, name) => setGallery({ photos: roomPhotos, start: 0, title: `${stay.name}, ${name}` })}
+            onPhotos={(roomPhotos, name, start) => setGallery({ photos: roomPhotos, start, title: `${stay.name}, ${name}` })}
           />
         )}
         {amenities.length > 0 && <IconList id="amenities-title" title="Amenities" items={amenities} />}

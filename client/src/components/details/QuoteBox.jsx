@@ -12,7 +12,7 @@ const Line = ({ label, value }) => (
 const REST = { stay: 'at check-in', activity: 'before the day', vehicle: 'when you get the keys' };
 
 // The price for the chosen dates, rooms and guests, worked out by the server exactly as the
-// request will be: night by night (weekends and festivals cost more), meals, and the advance
+// request will be: night by night (weekends and festivals cost more), extra beds, meals, and the advance
 // that holds it once we confirm.
 const QuoteBox = ({ quote, loading, error, kind = 'stay', guests = 1, className = 'mb-6' }) => {
   if (error) return <p className={`text-sm text-red-600 font-bold ${className}`} role="alert">{error}</p>;
@@ -21,6 +21,7 @@ const QuoteBox = ({ quote, loading, error, kind = 'stay', guests = 1, className 
   const nights = breakdown.nights || [];
   const activities = breakdown.activities || [];
   const varies = nights.some((n) => n.label);
+  const bedsTotal = breakdown.bedsTotal || 0;
 
   return (
     <div className={`space-y-2 text-sm ${className} transition-opacity ${loading ? 'opacity-50' : ''}`} aria-live="polite">
@@ -32,7 +33,7 @@ const QuoteBox = ({ quote, loading, error, kind = 'stay', guests = 1, className 
                 ? `${WHOLE_NAME} × ${plural(nights.length, 'night')}`
                 : `${plural(quote.numberOfRooms || 1, 'room')} × ${plural(nights.length, 'night')}${quote.roomTypeName ? ` · ${quote.roomTypeName}` : ''}`}
             </span>
-            <span className="font-medium text-black">{formatMoney(pricing.stayTotal)}</span>
+            <span className="font-medium text-black">{formatMoney(pricing.stayTotal - bedsTotal)}</span>
           </summary>
           <ul className="mt-2 space-y-1 pl-3 border-l-2 border-gray-100 text-gray-500">
             {nights.map((n) => (
@@ -44,6 +45,7 @@ const QuoteBox = ({ quote, loading, error, kind = 'stay', guests = 1, className 
           </ul>
         </details>
       )}
+      {kind === 'stay' && quote.extraBeds > 0 && <Line label={`${plural(quote.extraBeds, 'extra bed')} × ${plural(nights.length, 'night')}`} value={bedsTotal} />}
       {pricing.mealsTotal > 0 && <Line label={`Meals: ${mealLabel(quote.mealPlan)}`} value={pricing.mealsTotal} />}
       {kind === 'activity' && activities.map((a) => (
         <Line key={`${a.sightseeing}-${a.date}`} label={a.private ? `Private trip${a.groups > 1 ? ` × ${a.groups}` : ''}` : `${plural(guests, 'person', 'people')}`} value={a.price} />

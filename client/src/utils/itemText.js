@@ -1,8 +1,9 @@
-// Some older items stored lists as one comma-separated string; show them as separate items.
-export const cleanList = (items) => (Array.isArray(items) ? items : [])
-  .flatMap((item) => (typeof item === 'string' ? item.split(',') : []))
-  .map((item) => item.trim())
-  .filter(Boolean);
+// "Pool, Taxi (paid, shared)" → ["Pool", "Taxi (paid, shared)"]: a comma inside brackets stays.
+export const splitCommas = (text) => String(text || '').split(/,(?![^()]*\))/).map((item) => item.trim()).filter(Boolean);
+
+// Some older items stored lists as one comma-separated string; show them as separate items (and
+// put back together the ones that were split inside brackets).
+export const cleanList = (items) => splitCommas((Array.isArray(items) ? items : []).filter((item) => typeof item === 'string').join(', '));
 
 const SHORT_TEXT = 140;
 

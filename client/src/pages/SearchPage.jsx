@@ -8,6 +8,7 @@ import SkeletonLoader from '../components/common/SkeletonLoader';
 import { useTrip } from '../context/hooks';
 import { tourPackageAPI, userAPI } from '../utils/api';
 import { activityTotal, addDaysInput, formatDate, formatMoney, nightsBetween, plural, todayInput } from '../utils/format';
+import { isWholeBooking, roomsText } from '../utils/stayRooms';
 import { knownDates, rememberDates } from '../utils/guestDates';
 import { firstImage, handleImageError } from '../utils/images';
 import useAsync from '../utils/useAsync';
@@ -177,7 +178,7 @@ const SearchPage = () => {
     if (type === 'stay') {
       const rooms = item.quote?.rooms || item.roomsNeeded || 1;
       const total = item.quote?.total ?? item.pricePerNight * nights * rooms;
-      return `${formatMoney(total)} for ${plural(nights, 'night')} · ${plural(rooms, 'room')}${item.quote?.roomTypeName ? ` (${item.quote.roomTypeName})` : ''}`;
+      return `${formatMoney(total)} for ${plural(nights, 'night')} · ${roomsText({ ...item.quote, rooms })}${item.quote?.roomTypeName && !isWholeBooking(item.quote) ? ` (${item.quote.roomTypeName})` : ''}`;
     }
     if (type === 'activity') return `${formatMoney(activityTotal(item, guests))} for ${plural(guests, 'traveller')}`;
     return `${formatMoney(item.pricePerDay * nights)} for ${plural(nights, 'day')}${item.freeCount ? ` · ${item.freeCount} free` : ''}`;

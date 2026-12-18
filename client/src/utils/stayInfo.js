@@ -1,6 +1,6 @@
 import {
   Armchair, Baby, Bath, BedDouble, Bike, Car, Check, Coffee, ConciergeBell, Droplets, Dumbbell, Flame,
-  Gamepad2, Leaf, Mountain, Music, PawPrint, Route, Snowflake, Sparkles, SquareParking, Tent, Trees, Tv,
+  Gamepad2, Leaf, Mountain, Music, PawPrint, Refrigerator, Route, Snowflake, Sparkles, SquareParking, Tent, Trees, Tv,
   UtensilsCrossed, WashingMachine, Waves, Wifi, Zap
 } from 'lucide-react';
 import { cleanList, splitIntro } from './itemText';
@@ -40,8 +40,59 @@ const SPELLINGS = [[/^a\/?c$/i, 'AC'], [/^wi-?fi$/i, 'Wi-Fi'], [/^tv$/i, 'TV']];
 const tidy = (name) => (SPELLINGS.find(([pattern]) => pattern.test(name)) || [null, name.charAt(0).toUpperCase() + name.slice(1)])[1];
 
 // Each amenity once, neatly written, with its icon.
-export const stayAmenities = (stay) => [...new Set(cleanList(stay.amenities).map(tidy))]
+const withIcons = (items) => [...new Set(cleanList(items).map((name) => tidy(name.replace(/\.$/, ''))))]
   .map((name) => ({ name, icon: (AMENITY_ICONS.find(([pattern]) => pattern.test(name)) || [null, Check])[1] }));
+const AT_EXTRA_COST = /additional charge|extra charge|extra cost|chargeable|\bpaid\b/i;
+
+// What guests look for first; the page shows the first few of a long list.
+const LOOKED_FOR = [/pool(?!.*towel)/i, /view/i, /restaurant|dining/i, /wi-?fi/i, /parking/i, /balcony/i, /\ba\/?c\b|air.?con/i, /bonfire|campfire/i, /^heater|room heater/i, /breakfast/i, /power backup/i];
+const lookedFor = ({ name }) => {
+  if (AT_EXTRA_COST.test(name)) return LOOKED_FOR.length + 1;
+  const place = LOOKED_FOR.findIndex((pattern) => pattern.test(name));
+  return place < 0 ? LOOKED_FOR.length : place;
+};
+export const stayAmenities = (stay) => withIcons(stay.amenities).sort((a, b) => lookedFor(a) - lookedFor(b));
+
+// All of a room's amenities: the ones in the price, and the ones guests pay extra for.
+export const roomAmenities = (room) => {
+  const all = withIcons(room.features);
+  return {
+    count: all.length,
+    included: all.filter(({ name }) => !AT_EXTRA_COST.test(name)),
+    extra: all.filter(({ name }) => AT_EXTRA_COST.test(name))
+      .map((item) => ({ ...item, name: item.name.replace(/\s*\((?:additional charge|extra charge|extra cost|chargeable|paid)\)/i, '') }))
+  };
+};
+
+// What sells a room in the hills, best first, with a short name for its card.
+const ROOM_HIGHLIGHTS = [
+  [/bath ?tub|jacuzzi/i, 'Bathtub', Bath],
+  [/private pool|plunge pool|infinity/i, 'Pool', Waves],
+  [/balcony|sit-?out|terrace|patio/i, 'Balcony', Armchair],
+  [/\ba\/?c\b|air.?con/i, 'AC', Snowflake],
+  [/view/i, 'Scenic view', Mountain],
+  [/kitchen/i, 'Kitchen', UtensilsCrossed],
+  [/^heater|room heater|fireplace/i, 'Heater', Flame],
+  [/wi-?fi/i, 'Wi-Fi', Wifi],
+  [/\btv\b|television/i, 'TV', Tv],
+  [/kettle|coffee/i, 'Kettle', Coffee],
+  [/fridge|refrigerator/i, 'Mini fridge', Refrigerator],
+  [/hot water|hot (?:&|and) cold|geyser|water heater/i, 'Hot water', Droplets],
+  [/power backup|generator/i, 'Power backup', Zap],
+  [/parking/i, 'Parking', SquareParking],
+  [/room service/i, 'Room service', ConciergeBell]
+];
+const NOT_IN_THE_ROOM = /\bcommon\b|\bshared\b|some rooms/i;
+
+// The few amenities on a room's card. Never one that costs extra or isn't the room's own.
+export const roomHighlights = (room, count = 3) => {
+  const own = roomAmenities(room).included.filter(({ name }) => !NOT_IN_THE_ROOM.test(name));
+  const best = ROOM_HIGHLIGHTS
+    .filter(([pattern]) => own.some(({ name }) => pattern.test(name)))
+    .map(([, name, icon]) => ({ name, icon }));
+  const others = own.filter(({ name }) => name.length <= 22 && !ROOM_HIGHLIGHTS.some(([pattern]) => pattern.test(name)));
+  return [...best, ...others].slice(0, count);
+};
 
 const placeName = (location) => {
   const text = String(location || '').trim();

@@ -6,6 +6,7 @@ import { packageAPI, userAPI } from '../utils/api';
 import { addDaysInput, formatDate, formatMoney, mealLabel, nightsBetween, plural, slotText } from '../utils/format';
 import { isValidPhone, PHONE_HINT } from '../utils/contact';
 import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
+import { extraBedsFor, extraBedText, mostInRoom, roomsText, sleepsText } from '../utils/stayRooms';
 import { visitSource } from '../utils/visitSource';
 import { messageFrom, toast } from '../utils/toast';
 
@@ -32,7 +33,7 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
   const [roomTypeId, setRoomTypeId] = useState(() => initial.roomTypeId || item.quote?.roomTypeId || roomTypes[0]?._id || '');
   const roomType = roomTypes.find((r) => String(r._id) === String(roomTypeId));
   const perRoom = roomType?.maxOccupancy || item.maxOccupancy || 1;
-  const roomsNeeded = Math.max(1, Math.ceil(guests / perRoom));
+  const roomsNeeded = Math.max(1, Math.ceil(guests / (roomType ? mostInRoom(roomType) : perRoom)));
   const [rooms, setRooms] = useState(() => Math.max(initial.rooms || item.roomsNeeded || 1, roomsNeeded));
   const [mealPlan, setMealPlan] = useState(initial.mealPlan || '');
   const [day, setDay] = useState(() => initial.day || (item.availableDays || [])[0] || checkIn);
@@ -139,7 +140,7 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
   const changeRoomType = (id) => {
     setRoomTypeId(id);
     const next = roomTypes.find((r) => String(r._id) === String(id));
-    setRooms(Math.max(1, Math.ceil(guests / (next?.maxOccupancy || 1))));
+    setRooms(Math.max(1, Math.ceil(guests / mostInRoom(next))));
   };
   const maxVehicles = Math.min(10, item.freeCount ?? 1);
 
@@ -175,7 +176,7 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
             <div>
               <label htmlFor="request-room-type" className={labelClass}>Room</label>
               <select id="request-room-type" value={roomTypeId} onChange={(e) => changeRoomType(e.target.value)} className={`${fieldClass} bg-white`}>
-                {roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} ({r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`})</option>)}
+                {roomTypes.map((r) => <option key={r._id} value={r._id}>{r.name} ({sleepsText(r)})</option>)}
               </select>
             </div>
           )}
@@ -188,9 +189,9 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
             <div>
               <label htmlFor="request-rooms" className={labelClass}>Rooms</label>
               <select id="request-rooms" value={rooms} onChange={(e) => setRooms(Number(e.target.value))} className={`${fieldClass} bg-white`}>
-                {range(roomsNeeded, Math.max(roomsNeeded, maxRooms)).map((n) => <option key={n} value={n}>{plural(n, 'room')}</option>)}
+                {range(roomsNeeded, Math.max(roomsNeeded, maxRooms)).map((n) => <option key={n} value={n}>{roomsText({ numberOfRooms: n, extraBeds: extraBedsFor(roomType, guests, n) })}</option>)}
               </select>
-              <p className="text-sm text-gray-400 mt-2">Sleeps {perRoom} per room.</p>
+              <p className="text-sm text-gray-400 mt-2">Sleeps {perRoom} per room.{roomType?.maxExtraBeds ? ` ${extraBedText(roomType)}.` : ''}</p>
             </div>
           )}
 

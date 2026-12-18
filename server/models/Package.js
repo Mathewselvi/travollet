@@ -112,6 +112,12 @@ const packageSchema = new mongoose.Schema({
     default: 1,
     min: 0
   },
+  // Extra beds in those rooms, for guests beyond what the rooms sleep.
+  extraBeds: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
   // Nights for custom trips, days for tour packages (kept for older bookings).
   // Pages show nights worked out from the dates instead.
   numberOfDays: {

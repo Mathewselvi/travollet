@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import ImageUploader from './ImageUploader';
 import PageLoader from '../ui/PageLoader';
 import { catalogAPI } from '../../utils/api';
+import { splitCommas } from '../../utils/itemText';
 import { toast } from '../../utils/toast';
 import { imagesUploading } from '../../utils/upload';
 import useAsync from '../../utils/useAsync';
@@ -33,7 +34,7 @@ const subToForm = (sub, v) => {
   return v ?? '';
 };
 const subToPayload = (sub, v) => {
-  if (sub.type === 'tags') return String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (sub.type === 'tags') return splitCommas(v);
   if (sub.type === 'number' || sub.type === 'money') return blank(v) ? undefined : Number(v);
   if (sub.type === 'images') return v;
   if (sub.type === 'date') return v || undefined;
@@ -218,7 +219,7 @@ const SubField = ({ sub, value, onChange, label }) => {
       return (
         <span className="relative block">
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">₹</span>
-          <input type="number" inputMode="numeric" min="0" step="1" {...common} className={`${INPUT} pl-7 pr-3`} />
+          <input type="number" inputMode="numeric" min="0" step="1" placeholder={sub.placeholder} {...common} className={`${INPUT} pl-7 pr-3`} />
         </span>
       );
     case 'date':

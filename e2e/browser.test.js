@@ -19,13 +19,14 @@ const dayInput = (offset) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-// The stay calendar (admin and owner portal): tap the first night, then the last one, going to
-// the next month when needed.
+// The stay calendar (admin and owner portal) opens on this month: go forward to each night's
+// month, then tap the first night and the last one (the click waits for the month to load).
+const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
 const pickNights = async (scope, from, to = from) => {
+  let shown = dayInput(0).slice(0, 7);
   for (const date of from === to ? [from] : [from, to]) {
-    for (let i = 0; i < 24 && !(await scope.locator(`button[data-date="${date}"]`).count()); i += 1) {
-      await scope.getByRole('button', { name: 'Next month' }).click();
-    }
+    for (let i = monthsBetween(shown, date); i > 0; i -= 1) await scope.getByRole('button', { name: 'Next month' }).click();
+    shown = date.slice(0, 7);
     await scope.locator(`button[data-date="${date}"]`).click();
   }
 };
@@ -232,7 +233,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     [`/packages/${couple._id}`, 'Munnar Couple Escape'],
     ['/customize', 'Customize Your Escape'],
     [`/search?checkIn=${dayInput(70)}&checkOut=${dayInput(72)}&guests=2`, 'Your Munnar Trip'],
-    ['/category/premium', 'Premium Collection'],
+    ['/category/premium', 'Comfort Stays'],
     [`/stays/${stays[0]._id}`, stays[0].name],
     [`/transport/${vehicles[0]._id}`, vehicles[0].name],
     [`/activity/${activities[0]._id}`, activities[0].name],
@@ -354,7 +355,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   await step(page, 'build a custom trip and see the live price', async () => {
     await page.goto(BASE + '/customize');
     // It starts with the dates searched earlier, and they can be changed.
-    await page.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    await page.getByRole('heading', { name: 'Choose Your Budget' }).waitFor();
     if (await page.getByLabel('Check-in Date').inputValue() !== dayInput(70)) throw new Error('the planner does not know the dates searched earlier');
     await page.getByRole('button', { name: 'Change Dates' }).click();
     await page.getByLabel('Check-in Date').fill(dayInput(40));
@@ -433,10 +434,14 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   await step(vpage, 'home search shows packages that fit the dates, with group totals', async () => {
     // Arrives from an Instagram post: the request should say so.
     await vpage.goto(BASE + '/?utm_source=instagram&utm_medium=social&utm_campaign=december');
+    // The home banner finds stays; packages and the whole trip are one link away.
+    await vpage.getByRole('link', { name: 'Search packages & experiences' }).click();
+    await vpage.waitForURL(/\/search/);
+    await vpage.getByRole('form', { name: 'Search your trip' }).waitFor();
     await vpage.getByLabel('Check-in').fill(searchFrom);
     await vpage.getByLabel('Check-out').fill(searchTo);
     await vpage.getByLabel('Travellers').selectOption('2');
-    await vpage.getByRole('button', { name: 'Search', exact: true }).click();
+    await vpage.getByRole('button', { name: 'Update', exact: true }).click();
     await vpage.waitForURL(/\/search\?checkIn=/);
     await vpage.getByRole('heading', { name: 'Your Munnar Trip' }).waitFor();
     const couple2n = vpage.locator('div.group', { hasText: 'Munnar Couple Escape' }).first();
@@ -457,7 +462,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   await step(vpage, '"Build Your Own Trip" opens the planner with the dates filled in', async () => {
     await vpage.getByRole('link', { name: 'Start Planning' }).click();
     await vpage.waitForURL(/\/customize\?checkIn=/);
-    await vpage.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    await vpage.getByRole('heading', { name: 'Choose Your Budget' }).waitFor();
     if (await vpage.getByLabel('Check-in Date').inputValue() !== searchFrom) throw new Error('planner did not get the dates');
     await vpage.goBack();
     await vpage.getByRole('heading', { name: 'Your Munnar Trip' }).waitFor();
@@ -487,7 +492,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await guide.getByRole('button', { name: 'Hide the guide' }).click();
     await guide.waitFor({ state: 'hidden' });
     await vpage.reload();
-    await vpage.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    await vpage.getByRole('heading', { name: 'Choose Your Budget' }).waitFor();
     await vpage.waitForTimeout(500);
     if (await guide.count()) throw new Error('the guide came back after it was closed');
     await vpage.getByRole('button', { name: 'How it works' }).click();
@@ -731,7 +736,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await apage.locator('tr', { hasText: 'Tea Valley Homestay' }).getByRole('link', { name: 'Edit' }).click();
     // A stay from before rooms existed: its price shows as its first room.
     await apage.getByLabel('Room 1: Price / night').fill('1900');
-    await apage.getByRole('button', { name: 'Update Stay' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
     await expectText(apage, 'Stay saved');
     await expectText(apage, '₹1,900');
     await expectText(apage.locator('tr', { hasText: 'Tea Valley Homestay' }), 'Cost ₹1,400 · Margin ₹500');
@@ -829,7 +834,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
   // The card of a page whose dates are known: nothing to fill in.
   const notAskedAgain = async (card) => {
     await card.getByRole('button', { name: 'Request to Book' }).waitFor();
-    const asks = await card.getByRole('button', { name: /^(Check-in|Check-out|Pickup|Return|Day|Check Availability|Choose Dates)|Add to Your Trip/i }).count();
+    const asks = await card.getByRole('button', { name: /^(Check-in|Check-out|Pickup|Return|Day|Check Availability|Choose Dates)/i }).count();
     const fields = await card.getByLabel(/^(Guests|Riders|Travellers)$/).count();
     if (asks || fields) throw new Error('the page asks for the dates or the group again');
   };
@@ -880,7 +885,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     if (await spage.getByRole('dialog').getByLabel('Which day?').inputValue() !== dayInput(102)) throw new Error('the request has another day');
     await spage.keyboard.press('Escape');
     await spage.goto(BASE + '/customize');
-    await spage.getByRole('heading', { name: 'Choose Your Travel Style' }).waitFor();
+    await spage.getByRole('heading', { name: 'Choose Your Budget' }).waitFor();
     // With no stay free there is something to do.
     await spage.goto(`${BASE}/stays?checkIn=${dayInput(101)}&checkOut=${dayInput(103)}&guests=50`);
     await expectText(spage, 'No stays are free for your dates and group');
@@ -997,7 +1002,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await apage.getByLabel('Engine (cc)').fill('349');
     await apage.getByLabel('Gears').selectOption('manual');
     await apage.getByLabel('Refundable Deposit').fill('3000');
-    await apage.getByRole('button', { name: 'Create Vehicle' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
     await expectText(apage, 'Vehicle saved');
     await expectText(apage.locator('tr', { hasText: 'Classic 350' }), 'Cost ₹1,000 · Margin ₹400');
     await apage.getByRole('link', { name: 'Bike Agencies' }).click();
@@ -1194,7 +1199,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await expectText(apage, '2 photos added');
     if (await url.inputValue()) throw new Error('the links stay in the box after they were added');
     if (copied.slice(1).join(' ') !== 'https://example.com/top-station.jpg https://lh3.googleusercontent.com/d/Drive-Photo_1=w2400') throw new Error(`copied ${copied.join(' ')}`);
-    await apage.getByRole('button', { name: 'Create Place' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
     await expectText(apage, 'Place saved');
     const saved = (await api('/user/destinations')).find((d) => d.name === 'Top Station');
     if (saved.images.length !== 2 || !saved.images.every((src) => src.startsWith('https://res.cloudinary.com/democloud/'))) throw new Error(`saved ${saved.images.join(' ')}`);
@@ -1213,7 +1218,7 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await apage.getByLabel('Option 2: Image URL').first().fill('https://example.com/estate.jpg');
     await apage.getByRole('button', { name: 'Add', exact: true }).first().click();
     await expectText(apage, '1 photo added');
-    await apage.getByRole('button', { name: 'Create Stay' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
     await expectText(apage, 'Add at least one room, or choose Yes for the full property.');
     await apage.getByRole('radio', { name: 'Yes' }).click();
     await apage.getByLabel('Price per Night *').fill('15000');
@@ -1228,8 +1233,14 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await apage.getByLabel('Room 2: Name').fill('Superior Room');
     await apage.getByLabel('Room 2: Price / night').fill('3000');
     await apage.getByLabel('Room 2: How many rooms').fill('2');
+    await apage.getByLabel('Room 2: Features (comma separated)').fill('Balcony, TV, Kettle, Towels, Dental Kit, Toiletries (Shampoo, Soap), Mineral Water (Additional Charge)');
+    await apage.getByLabel('Room 2: Extra beds per room').fill('1');
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
+    await expectText(apage, 'Room 2: add the extra bed price');
+    await apage.getByLabel('Room 2: Extra bed price / night').fill('800');
+    await apage.getByLabel('Room 2: Your cost / extra bed').fill('600');
     await apage.screenshot({ path: path.join(SHOTS, 'admin-stay-full-property.png'), fullPage: true });
-    await apage.getByRole('button', { name: 'Create Stay' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
     await expectText(apage, 'Stay saved');
     const row = apage.locator('tr', { hasText: 'Green Estate' });
     await expectText(row, '₹3,000');
@@ -1241,13 +1252,14 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await calendar.getByRole('button', { name: 'Done' }).click();
     await apage.locator('tr', { hasText: 'Green Estate' }).getByRole('link', { name: 'Edit' }).click();
     if (await apage.getByLabel('Most Guests *').inputValue() !== '25') throw new Error('the full property was not kept');
+    if (await apage.getByLabel('Room 2: Extra bed price / night').inputValue() !== '800') throw new Error('the extra bed price was not kept');
     await apage.getByRole('link', { name: /Back to Stays/ }).first().click();
   });
   const estateSite = await newContext(browser);
   const epage = await estateSite.newPage();
   watch(epage, 'full property guest');
   await step(epage, 'a group of 12 is offered the full property: one price for the whole place', async () => {
-    const estate = (await api('/user/stays/basic')).find((stay) => stay.name === 'Green Estate');
+    const estate = (await api('/user/stays/all')).find((stay) => stay.name === 'Green Estate');
     if (!estate) throw new Error('the new stay is not on the website');
     await epage.goto(`${BASE}/stays?checkIn=${dayInput(120)}&checkOut=${dayInput(122)}&guests=12`);
     await expectText(epage.locator('div.group', { hasText: 'Green Estate' }).first(), '₹30,000 for 2 nights · Full Property');
@@ -1259,8 +1271,36 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await epage.getByRole('button', { name: 'Selected: Full Property' }).waitFor();
     await epage.screenshot({ path: path.join(SHOTS, 'stay-full-property.png'), fullPage: true });
     await epage.goto(`${BASE}/stays/${estate._id}?checkIn=${dayInput(120)}&checkOut=${dayInput(122)}&guests=2`);
-    await expectText(epage, 'Superior Room');
     await epage.getByRole('button', { name: 'Selected: Superior Room' }).waitFor();
+  });
+  await step(epage, 'a room card shows the best of the room, the rest one tap away; a third guest gets the extra bed', async () => {
+    const estate = (await api('/user/stays/all')).find((stay) => stay.name === 'Green Estate');
+    await epage.goto(`${BASE}/stays/${estate._id}?checkIn=${dayInput(120)}&checkOut=${dayInput(122)}&guests=3`);
+    const room = epage.getByRole('listitem').filter({ has: epage.getByRole('heading', { name: 'Superior Room' }) });
+    await expectText(room, 'Extra bed ₹800/night');
+    await expectText(room, '₹7,600');
+    await expectText(room, '1 room + 1 extra bed · 2 nights');
+    await expectText(room, 'Balcony');
+    if (await room.getByText('Dental Kit').count()) throw new Error('the card lists every amenity');
+    const card = epage.locator('#booking-card');
+    await expectText(card, '1 extra bed × 2 nights');
+    await expectText(card, '₹1,600');
+    await epage.screenshot({ path: path.join(SHOTS, 'stay-extra-bed.png'), fullPage: true });
+    await room.getByRole('button', { name: 'See everything in the Superior Room' }).click();
+    const all = epage.getByRole('dialog', { name: 'Superior Room' });
+    await expectText(all, 'Dental Kit');
+    await expectText(all, 'Toiletries (Shampoo, Soap)');
+    await expectText(all, 'At extra cost');
+    await all.getByText('Mineral Water', { exact: true }).waitFor();
+    await all.getByRole('button', { name: 'Close' }).click();
+    // A second room instead of the extra bed.
+    await card.getByRole('button', { name: 'Request to Book' }).click();
+    const request = epage.getByRole('dialog', { name: 'Green Estate' });
+    await request.getByLabel('Rooms', { exact: true }).selectOption({ label: '2 rooms' });
+    await expectText(request, '₹12,000');
+    await request.getByLabel('Rooms', { exact: true }).selectOption({ label: '1 room + 1 extra bed' });
+    await expectText(request, '₹7,600');
+    await epage.keyboard.press('Escape');
   });
   await estateSite.close();
   await step(apage, 'new package form shows the day-by-day editor', async () => {

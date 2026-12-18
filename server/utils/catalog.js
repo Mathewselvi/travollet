@@ -1,5 +1,5 @@
 const { dayNumber } = require('./dates');
-const { wholeUnit } = require('./stayRates');
+const { wholeUnit, extraBedsOf } = require('./stayRates');
 const { budgetOf } = require('./budgets');
 
 // What guests may see of stays, vehicles and experiences. Everything goes through a list of allowed
@@ -120,7 +120,13 @@ const publicStay = (doc, { reveal = false, revealPhone = false } = {}) => {
   result.name = reveal ? stay.name : guestStayName(stay);
   // The budget group always follows the price (older stays may still have a group chosen by hand).
   if (typeof stay.pricePerNight === 'number') result.category = budgetOf(stay.pricePerNight);
-  if (Array.isArray(stay.roomTypes)) result.roomTypes = stay.roomTypes.map((roomType) => copy(plain(roomType), ROOM_TYPE_FIELDS));
+  if (Array.isArray(stay.roomTypes)) {
+    result.roomTypes = stay.roomTypes.map((doc) => {
+      const roomType = plain(doc);
+      const { maxExtraBeds, extraBedPrice } = extraBedsOf(roomType);
+      return { ...copy(roomType, ROOM_TYPE_FIELDS), ...(maxExtraBeds > 0 ? { maxExtraBeds, extraBedPrice } : {}) };
+    });
+  }
   // The full property is one more choice next to the rooms (`whole: true`), with how many rooms
   // it has, so every page that lists rooms offers it too.
   const whole = wholeUnit(stay);

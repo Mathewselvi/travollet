@@ -26,6 +26,22 @@ const wholeUnit = (stay) => (hasWhole(stay) ? {
   totalRooms: 1
 } : null);
 
+// A room type's extra beds: how many fit in one room (0 without a price), and for one bed a night
+// the guest's price and our cost.
+const extraBedsOf = (roomType) => (typeof roomType.extraBedPrice === 'number' ? {
+  maxExtraBeds: roomType.maxExtraBeds ?? 1,
+  extraBedPrice: roomType.extraBedPrice,
+  extraBedCost: roomType.extraBedCost
+} : { maxExtraBeds: 0 });
+
+// The fewest rooms that take the group, using extra beds where the room has them.
+const roomsFor = (unit, guests) => Math.ceil(guests / (unit.maxOccupancy + (unit.maxExtraBeds || 0)));
+
+// The extra beds a group needs in that many rooms: one for each guest beyond what the rooms sleep.
+const extraBedsFor = (unit, guests, rooms) => (unit.maxExtraBeds
+  ? Math.min(Math.max(0, guests - unit.maxOccupancy * rooms), unit.maxExtraBeds * rooms)
+  : 0);
+
 // The kinds of room a stay sells, then the full property when it can be booked whole. A stay
 // from before rooms existed sells one kind: its own price, guests per room and number of rooms
 // (`id` null). `id` is the room type's id, or the full property's.
@@ -38,7 +54,8 @@ const roomUnits = (stay) => {
       pricePerNight: roomType.pricePerNight,
       costPerNight: roomType.costPerNight,
       maxOccupancy: Math.max(1, roomType.maxOccupancy || 1),
-      totalRooms: Math.max(1, roomType.totalRooms || 1)
+      totalRooms: Math.max(1, roomType.totalRooms || 1),
+      ...extraBedsOf(roomType)
     }));
     return whole ? [...rooms, whole] : rooms;
   }
@@ -91,34 +108,43 @@ const nightRate = (stay, unit, day) => {
 
 const mealPlanOf = (stay, plan) => (stay.mealPlans || []).find((meal) => meal.plan === plan) || null;
 
-// The rooms (and meals) for a stay: every night priced on its own. Meals are per guest per night.
+// The rooms (with their extra beds) and meals for a stay: every night priced on its own. Extra
+// beds cost the same every night; meals are per guest per night.
 const stayQuote = (stay, unit, nights, rooms, guests, meal = null) => {
   const nightly = nights.map((day) => nightRate(stay, unit, day));
   const perRoom = nightly.reduce((sum, night) => sum + night.price, 0);
   const roomCost = nightly.every((night) => night.cost !== null)
     ? nightly.reduce((sum, night) => sum + night.cost, 0) * rooms
     : null;
+  const extraBeds = extraBedsFor(unit, guests, rooms);
+  const bedsTotal = extraBeds ? unit.extraBedPrice * extraBeds * nights.length : 0;
+  let bedsCost = 0;
+  if (extraBeds) bedsCost = typeof unit.extraBedCost === 'number' ? unit.extraBedCost * extraBeds * nights.length : null;
   const mealsTotal = meal ? meal.pricePerPerson * guests * nights.length : 0;
   let mealsCost = 0;
   if (meal) mealsCost = typeof meal.costPerPerson === 'number' ? meal.costPerPerson * guests * nights.length : null;
   return {
     nightly,
-    roomTotal: perRoom * rooms,
-    roomCost,
+    extraBeds,
+    bedsTotal,
+    // The rooms with their extra beds, without meals.
+    stayTotal: perRoom * rooms + bedsTotal,
     mealsTotal,
-    mealsCost,
-    // What we pay the owner: rooms and meals. null when part of it is not known.
-    ownerCost: roomCost === null || mealsCost === null ? null : roomCost + mealsCost
+    // What we pay the owner: rooms, extra beds and meals. null when part of it is not known.
+    ownerCost: roomCost === null || bedsCost === null || mealsCost === null ? null : roomCost + bedsCost + mealsCost
   };
 };
 
-// "2 × Deluxe Room", "1 room", or "Full Property" for a booking.
+// " + 1 extra bed" after the rooms of a booking that has them, else ''.
+const extraBedsText = (booking) => (booking.extraBeds > 0 ? ` + ${booking.extraBeds} extra bed${booking.extraBeds === 1 ? '' : 's'}` : '');
+
+// "2 × Deluxe Room", "1 × Deluxe Room + 1 extra bed", "1 room", or "Full Property" for a booking.
 const roomsLabelOf = (booking) => {
   if (booking.roomTypeName === WHOLE_NAME) return WHOLE_NAME;
   const rooms = booking.numberOfRooms || 1;
-  return booking.roomTypeName ? `${rooms} × ${booking.roomTypeName}` : `${rooms} room${rooms === 1 ? '' : 's'}`;
+  return `${booking.roomTypeName ? `${rooms} × ${booking.roomTypeName}` : `${rooms} room${rooms === 1 ? '' : 's'}`}${extraBedsText(booking)}`;
 };
 
 module.exports = {
-  WEEKEND_NIGHTS, MEAL_LABELS, WHOLE_NAME, hasWhole, wholeUnit, roomUnits, unitFor, seasonOn, nightRate, mealPlanOf, stayQuote, roomsLabelOf
+  WEEKEND_NIGHTS, MEAL_LABELS, WHOLE_NAME, hasWhole, wholeUnit, extraBedsOf, roomUnits, unitFor, seasonOn, nightRate, mealPlanOf, stayQuote, roomsFor, extraBedsFor, extraBedsText, roomsLabelOf
 };

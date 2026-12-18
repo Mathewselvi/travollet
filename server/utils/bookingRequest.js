@@ -61,7 +61,7 @@ const tourPackageCosts = async (tourPackageId, plan, guests) => {
   if (!pkg) return { costTotal: null, stayCost: null, vehicleCost: null };
 
   const [stay, vehicle, activities] = await Promise.all([
-    pkg.stayId ? Stay.findById(pkg.stayId).select('+costPerNight +roomTypes.costPerNight').lean() : null,
+    pkg.stayId ? Stay.findById(pkg.stayId).select('+costPerNight +roomTypes.costPerNight +roomTypes.extraBedCost').lean() : null,
     pkg.transportationId ? Transportation.findById(pkg.transportationId).select('+costPerDay').lean() : null,
     Sightseeing.find({ _id: { $in: pkg.sightseeingIds || [] } }).select('+costPerPerson').lean()
   ]);

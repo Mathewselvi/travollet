@@ -20,7 +20,7 @@ import { confirmDialog } from '../utils/confirm';
 import { scrollToElement, scrollToTop } from '../utils/scroll';
 import usePageMeta from '../utils/usePageMeta';
 import { clearTripDraft as clearDraft, readTripDraft as readDraft, writeTripDraft as writeDraft } from '../utils/tripDraft';
-import { WHOLE_NAME, isWholeBooking, roomsText, wholeOf } from '../utils/stayRooms';
+import { WHOLE_NAME, isWholeBooking, mostInRoom, roomsText, sleepsText, wholeOf } from '../utils/stayRooms';
 import { BUDGETS, budgetName, budgetOf, budgetRange } from '../utils/budgets';
 import {
   firstGuideStep, GUIDE_STEPS, guideStepDone, guideStepIndex, guideStepLabel, guideWanted, nextGuideStep, rememberGuide
@@ -602,7 +602,7 @@ const CustomizePage = () => {
   const showButton = { label: 'Show me', onClick: () => showStep(currentStep) };
   const skipButton = (label) => ({ label, onClick: () => goToStep(afterStep) });
   const travellers = plural(guests, 'traveller');
-  const roomsChosen = isWholeBooking(price.data) ? WHOLE_NAME : plural(Number(dates.rooms) || price.data?.numberOfRooms || selectedStay?.roomsNeeded || 1, 'room');
+  const roomsChosen = price.data?.numberOfRooms ? roomsText(price.data) : plural(Number(dates.rooms) || selectedStay?.roomsNeeded || 1, 'room');
 
   const guideCopy = () => {
     switch (currentStep) {
@@ -860,7 +860,7 @@ const CustomizePage = () => {
                                     <span className="block text-xs text-gray-500 mt-2">
                                       {stay.quote?.roomTypeName === WHOLE_NAME
                                         ? `${WHOLE_NAME} for your group (up to ${wholeOf(stay)?.maxOccupancy || stay.maxOccupancy})`
-                                        : <>Sleeps {stay.maxOccupancy} per room · you need {plural(stay.roomsNeeded || 1, 'room')}
+                                        : <>Sleeps {stay.maxOccupancy} per room · you need {roomsText({ numberOfRooms: stay.roomsNeeded, extraBeds: stay.quote?.extraBeds })}
                                           {stay.freeRooms !== undefined && stay.freeRooms <= 3 ? ` · only ${stay.freeRooms} left` : ''}</>}
                                     </span>
                                   </span>
@@ -880,8 +880,8 @@ const CustomizePage = () => {
                               <label htmlFor="plan-room-type" className={labelClass}>Room at {selectedStay.name}</label>
                               <select id="plan-room-type" className={fieldClass} value={form.roomTypeId || selectedStay.roomTypes[0]._id} onChange={(e) => update({ roomTypeId: e.target.value, dates: { ...form.dates, rooms: '' } })}>
                                 {selectedStay.roomTypes.map((r) => (
-                                  <option key={r._id} value={r._id} disabled={Math.ceil(guests / r.maxOccupancy) > r.totalRooms}>
-                                    {r.name} · {r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`} · {formatMoney(r.pricePerNight)}/night
+                                  <option key={r._id} value={r._id} disabled={Math.ceil(guests / mostInRoom(r)) > r.totalRooms}>
+                                    {r.name} · {sleepsText(r)} · {formatMoney(r.pricePerNight)}/night
                                   </option>
                                 ))}
                               </select>

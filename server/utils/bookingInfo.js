@@ -1,6 +1,6 @@
 // Plain facts about a booking, shared by the emails and the invoice. The booking must be
 // loaded with its stay, package, vehicle and experiences (see loadBooking in bookingEmails.js).
-const { MEAL_LABELS, WHOLE_NAME, roomsLabelOf } = require('./stayRates');
+const { MEAL_LABELS, WHOLE_NAME, roomsLabelOf, extraBedsText } = require('./stayRates');
 
 // Contact details for a booking: the snapshot taken at booking time, else the account.
 const contactOf = (booking) => ({
@@ -52,8 +52,10 @@ const roomsLabel = (booking) => {
 
 const isWholeBooking = (booking) => booking.roomTypeName === WHOLE_NAME;
 
-// "2 rooms", or "full property".
-const roomCount = (booking) => (isWholeBooking(booking) ? 'full property' : plural(booking.numberOfRooms || 1, 'room'));
+// "2 rooms", "1 room + 1 extra bed", or "full property".
+const roomCount = (booking) => (isWholeBooking(booking)
+  ? 'full property'
+  : `${plural(booking.numberOfRooms || 1, 'room')}${extraBedsText(booking)}`);
 
 // What the booking is, for subjects and summaries: the package, the stay, or the single
 // thing booked (a jeep safari, two scooters, a pickup).

@@ -14,12 +14,13 @@ const {
 const {
   dayNumber, isoDay, nightsOf, monthDays, indianToday
 } = require('../utils/dates');
-const { stayQuote, nightRate, unitFor } = require('../utils/stayRates');
+const {
+  stayQuote, nightRate, roomUnits, roomsFor, extraBedsFor, unitFor
+} = require('../utils/stayRates');
 const { publicStay, publicActivity, publicVehicle } = require('../utils/catalog');
 const { withRatings } = require('../utils/reviews');
 const { getSettings, advanceFor } = require('../utils/settings');
 const { rateLimit } = require('../utils/rateLimit');
-const { roomUnits } = require('../utils/stayRates');
 const {
   readWishes, rankStays, labelsOf, plainReason, PICKS
 } = require('../utils/stayFinder');
@@ -76,7 +77,7 @@ const findActiveById = async (Model, id, res, label, select = '') => {
 // fits, and the price for the stay (seasons and weekends included). Cheapest first.
 const roomOptions = (stay, freeUnits, nights, guests) => freeUnits
   .map(({ unit, free }) => {
-    const roomsNeeded = Math.ceil(guests / unit.maxOccupancy);
+    const roomsNeeded = roomsFor(unit, guests);
     const quote = stayQuote(stay, unit, nights, roomsNeeded, guests);
     return {
       roomTypeId: unit.id,
@@ -84,10 +85,11 @@ const roomOptions = (stay, freeUnits, nights, guests) => freeUnits
       ...(unit.whole ? { whole: true } : {}),
       maxOccupancy: unit.maxOccupancy,
       roomsNeeded,
+      extraBeds: quote.extraBeds,
       freeRooms: free,
       fits: roomsNeeded <= unit.totalRooms,
       available: roomsNeeded <= free,
-      total: quote.roomTotal,
+      total: quote.stayTotal,
       nights: quote.nightly.map(({ day, price, label }) => ({ date: isoDay(day), price, label }))
     };
   })
@@ -112,14 +114,16 @@ router.get('/stays/:category', async (req, res) => {
 
   const list = stays.map((stay) => {
     const { rating, reviewCount } = rated.get(String(stay._id)) || {};
-    const unit = unitFor(stay);
+    // Rooms of its biggest kind (the full property only when that is all it sells).
+    const units = roomUnits(stay);
+    const rooms = units.filter((unit) => !unit.whole);
     return {
       stay,
       item: {
         ...publicStay(stay),
         rating,
         reviewCount,
-        roomsNeeded: Math.ceil(guests / Math.max(1, stay.maxOccupancy || unit.maxOccupancy))
+        roomsNeeded: Math.min(...(rooms.length ? rooms : units).map((unit) => roomsFor(unit, guests)))
       }
     };
   });
@@ -142,6 +146,7 @@ router.get('/stays/:category', async (req, res) => {
         total: best.total,
         nights: nights.length,
         rooms: best.roomsNeeded,
+        extraBeds: best.extraBeds,
         roomTypeId: best.roomTypeId,
         roomTypeName: best.name
       }
@@ -188,16 +193,18 @@ router.post(
             available: true,
             roomsNeeded: best.roomsNeeded,
             freeRooms: best.freeRooms,
-            quote: { total: best.total, nights: nights.length, rooms: best.roomsNeeded, roomTypeId: best.roomTypeId, roomTypeName: best.name }
+            quote: { total: best.total, nights: nights.length, rooms: best.roomsNeeded, extraBeds: best.extraBeds, roomTypeId: best.roomTypeId, roomTypeName: best.name }
           },
           nightly: Math.round(best.total / nights.length)
         });
       } else {
         // Without dates: the cheapest room type that can hold the group, at its usual price.
         const best = roomUnits(stay)
-          .map((unit) => ({ unit, rooms: Math.ceil(guests / unit.maxOccupancy) }))
+          .map((unit) => ({ unit, rooms: roomsFor(unit, guests) }))
           .filter(({ unit, rooms }) => rooms <= unit.totalRooms)
-          .map(({ unit, rooms }) => ({ unit, rooms, nightly: (unit.pricePerNight || 0) * rooms }))
+          .map(({ unit, rooms }) => ({
+            unit, rooms, nightly: (unit.pricePerNight || 0) * rooms + (unit.extraBedPrice || 0) * extraBedsFor(unit, guests, rooms)
+          }))
           .sort((a, b) => a.nightly - b.nightly)[0];
         if (!best || !best.nightly) continue;
         candidates.push({ item: { ...item, roomsNeeded: best.rooms }, nightly: best.nightly });
@@ -360,7 +367,7 @@ router.get('/stays/details/:id/calendar', async (req, res) => {
     days: calendar.map(({ day, closed, units }) => {
       const past = day < today;
       const options = units
-        .map((u) => ({ ...u, needed: Math.ceil(guests / unitFor(stay, u.id).maxOccupancy) }))
+        .map((u) => ({ ...u, needed: roomsFor(unitFor(stay, u.id), guests) }))
         .filter((u) => u.needed <= u.total);
       const open = options.filter((u) => u.free >= u.needed);
       const prices = (open.length ? open : options).map((u) => ({ ...nightRate(stay, unitFor(stay, u.id), day), whole: u.whole }));
@@ -479,6 +486,7 @@ router.post('/calculate-price',
       pricing: trip.pricing,
       numberOfNights: trip.numberOfDays,
       numberOfRooms: trip.numberOfRooms,
+      extraBeds: trip.extraBeds,
       vehicleCount: trip.vehicleCount,
       roomTypeId: trip.roomTypeId,
       roomTypeName: trip.roomTypeName,

@@ -228,7 +228,7 @@ const BookingDetailsPage = () => {
                 <Fact label="Duration">{stayLength(pkg)}</Fact>
                 <Fact label="Guests">
                   {plural(pkg.numberOfPeople, 'Guest')}
-                  {pkg.stayId ? ` · ${isWholeBooking(pkg) ? WHOLE_NAME : plural(pkg.numberOfRooms || 1, 'Room')}` : ''}
+                  {pkg.stayId ? ` · ${isWholeBooking(pkg) ? WHOLE_NAME : `${plural(pkg.numberOfRooms || 1, 'Room')}${pkg.extraBeds > 0 ? ` + ${plural(pkg.extraBeds, 'Extra Bed')}` : ''}`}` : ''}
                 </Fact>
                 {pkg.roomTypeName && <Fact label="Room">{pkg.roomTypeName}</Fact>}
                 {pkg.stayId && !pkg.tourPackageId && <Fact label="Meals">{mealLabel(pkg.mealPlan) || (pkg.stayId.breakfastIncluded ? 'Breakfast' : 'Room only')}</Fact>}

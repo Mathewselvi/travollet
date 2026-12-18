@@ -5,7 +5,7 @@ import { Availability, Chosen, DateField, Or, Safe, SelectField } from './Bookin
 import QuoteBox from './QuoteBox';
 import { cardBox, greenButton, outlineButton, textLink } from '../../utils/bookingStyles';
 import { daysSince, formatDateRange, formatMoney, mealLabel, plural, timeAgo } from '../../utils/format';
-import { wholeOf } from '../../utils/stayRooms';
+import { sleepsText, wholeOf } from '../../utils/stayRooms';
 
 const TABS = [
   { id: 'check', label: 'Check Availability', icon: CalendarDays },
@@ -153,7 +153,7 @@ const StayBookingCard = ({
 
             {rooms.length > 0 && (
               <SelectField id="stay-room" label="Room" icon={BedDouble} value={roomTypeId} onChange={(e) => onRoom(e.target.value)}>
-                {rooms.map((r) => <option key={r._id} value={r._id}>{r.name} ({r.whole ? `up to ${r.maxOccupancy} guests` : `sleeps ${r.maxOccupancy}`})</option>)}
+                {rooms.map((r) => <option key={r._id} value={r._id}>{r.name} ({sleepsText(r)})</option>)}
               </SelectField>
             )}
             {stay.mealPlans?.length > 0 && (

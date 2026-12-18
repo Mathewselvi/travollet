@@ -1484,6 +1484,48 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.deepEqual(cal.data.stay.rooms.map((u) => u.name), ['Full Property']);
     assert.equal((await call('DELETE', `/admin/stays/${villa.data.item._id}`, undefined, adminToken)).status, 200);
   });
+  await test('extra beds: a price, our cost and how many fit; a bigger group gets them before a second room', async () => {
+    const room = { name: 'Double Room', pricePerNight: 3000, costPerNight: 2200, maxOccupancy: 2, totalRooms: 2 };
+    const add = (extra) => call('POST', '/admin/stays', { name: 'Pine Rooms', location: 'Pothamedu', roomTypes: [{ ...room, ...extra }] }, adminToken);
+    const noPrice = await add({ maxExtraBeds: 1 });
+    assert.equal(noPrice.status, 400); assert.match(noPrice.data.message, /Double Room: add the extra bed price/);
+    assert.equal((await add({ extraBedPrice: 800, maxExtraBeds: 9 })).status, 400);
+    const made = await add({ extraBedPrice: 800, extraBedCost: 550 });
+    assert.equal(made.status, 201, JSON.stringify(made.data));
+    const id = made.data.item._id; const saved = made.data.item.roomTypes[0];
+    assert.equal(saved.maxExtraBeds, 1, 'one bed when the number is left empty'); assert.equal(saved.extraBedCost, 550, 'admins see the cost');
+    const pub = (await call('GET', `/user/stays/details/${id}`)).data;
+    assert.equal(pub.roomTypes[0].extraBedPrice, 800); assert.equal(pub.roomTypes[0].maxExtraBeds, 1);
+    assert.doesNotMatch(JSON.stringify(pub), /extraBedCost|550/);
+
+    const optionFor = async (guests) => (await call('GET', `/user/stays/details/${id}/rooms?checkIn=${day(300)}&checkOut=${day(302)}&guests=${guests}`)).data.options[0];
+    const pick = ({ roomsNeeded, extraBeds, total, fits }) => ({ roomsNeeded, extraBeds, total, fits });
+    assert.deepEqual(pick(await optionFor(2)), { roomsNeeded: 1, extraBeds: 0, total: 6000, fits: true });
+    assert.deepEqual(pick(await optionFor(3)), { roomsNeeded: 1, extraBeds: 1, total: 7600, fits: true });
+    assert.deepEqual(pick(await optionFor(6)), { roomsNeeded: 2, extraBeds: 2, total: 15200, fits: true });
+    assert.equal((await optionFor(7)).fits, false);
+    const listed = (await call('GET', `/user/stays/all?checkIn=${day(300)}&checkOut=${day(302)}&guests=3`)).data.find((s) => s._id === id);
+    assert.equal(listed.roomsNeeded, 1); assert.equal(listed.quote.extraBeds, 1); assert.equal(listed.quote.total, 7600);
+
+    const trip = { stayId: id, roomTypeId: saved._id, numberOfPeople: 3, checkInDate: day(300), checkOutDate: day(302) };
+    const price = await call('POST', '/user/calculate-price', trip);
+    assert.equal(price.data.pricing.stayTotal, 7600); assert.equal(price.data.breakdown.bedsTotal, 1600); assert.equal(price.data.extraBeds, 1);
+    const twoRooms = await call('POST', '/user/calculate-price', { ...trip, numberOfRooms: 2 });
+    assert.equal(twoRooms.data.pricing.stayTotal, 12000, 'a second room instead of the bed'); assert.equal(twoRooms.data.extraBeds, 0);
+    const tooFew = await call('POST', '/user/calculate-price', { ...trip, numberOfPeople: 4, numberOfRooms: 1 });
+    assert.equal(tooFew.status, 400); assert.match(tooFew.data.message, /2 per room \(3 with extra beds\)/);
+
+    sent.length = 0;
+    const asked = await call('POST', '/packages/request', { ...trip, phone: '9847066666' }, estateGuestToken);
+    assert.equal(asked.status, 201, JSON.stringify(asked.data));
+    assert.match(sent.find((e) => e.to === 'admin-inbox@test.invalid').html, /1 × Double Room \+ 1 extra bed/);
+    const booking = await M('Package').findById(asked.data.package._id).select('+stayCost +costTotal').lean();
+    assert.equal(booking.extraBeds, 1); assert.equal(booking.stayCost, 2 * 2200 + 2 * 550, 'the bed is in what we pay the owner');
+
+    const off = await call('PUT', `/admin/stays/${id}`, { roomTypes: [{ ...room, _id: saved._id }] }, adminToken);
+    assert.equal(off.status, 200, JSON.stringify(off.data));
+    assert.equal((await optionFor(3)).roomsNeeded, 2, 'no extra beds any more');
+  });
   await test('an old stay with its own price keeps working, and its calendar moves to its first room when rooms are added', async () => {
     const old = await call('POST', '/admin/stays', { name: 'Old Homestay', category: 'basic', location: 'x', pricePerNight: 1500, maxOccupancy: 2, totalRooms: 3 }, adminToken);
     assert.equal(old.status, 201, JSON.stringify(old.data));

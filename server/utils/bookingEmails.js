@@ -10,6 +10,7 @@ const { dayNumber } = require('./availability');
 const {
   contactOf, scheduledActivities, vehicleLabel, tripName, nights, plural, stayNameOf, roomsLabel, isRevealed, hideContacts, isWholeBooking
 } = require('./bookingInfo');
+const { extraBedsText } = require('./stayRates');
 const { STAY_REVEAL_SELECT, VEHICLE_REVEAL_SELECT, mapLinkFor, phoneDue } = require('./catalog');
 const { getClientUrl } = require('./clientUrl');
 const { reviewToken, ownerReplyToken } = require('./signedLinks');
@@ -94,7 +95,7 @@ const tripDetailsHtml = (booking, audience = 'customer') => {
   return `
   <p><strong>Trip:</strong> ${escapeHtml(tripName(booking, audience))}<br>
   <strong>Dates:</strong> ${datesLine(booking)}<br>
-  <strong>Travellers:</strong> ${booking.numberOfPeople}${withStay ? ` · <strong>Rooms:</strong> ${isWholeBooking(booking) ? 'Full property' : booking.numberOfRooms || 1}` : ''}</p>
+  <strong>Travellers:</strong> ${booking.numberOfPeople}${withStay ? ` · <strong>Rooms:</strong> ${isWholeBooking(booking) ? 'Full property' : `${booking.numberOfRooms || 1}${extraBedsText(booking)}`}` : ''}</p>
   ${parts.length ? `<p>${parts.join('<br>\n  ')}</p>` : ''}
   ${transferHtml(booking)}
   ${booking.specialRequests ? `<p><strong>Special requests:</strong> ${escapeHtml(booking.specialRequests)}</p>` : ''}`;

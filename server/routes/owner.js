@@ -35,7 +35,7 @@ const MINUTE = 60 * 1000;
 
 const isId = (value) => mongoose.isValidObjectId(String(value || ''));
 
-const OWNER_FIELDS = 'stayId roomTypeName numberOfRooms numberOfPeople mealPlan transportationId vehicleCount checkInDate checkOutDate '
+const OWNER_FIELDS = 'stayId roomTypeName numberOfRooms extraBeds numberOfPeople mealPlan transportationId vehicleCount checkInDate checkOutDate '
   + `status requestExpiresAt specialRequests customer.name userId createdAt ${PARTNER_FIELDS}`;
 const OWNER_BOOKING_POPULATE = [
   { path: 'userId', select: 'name' },

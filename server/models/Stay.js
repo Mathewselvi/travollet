@@ -21,6 +21,12 @@ const roomTypeSchema = new mongoose.Schema({
   maxOccupancy: { type: Number, required: true, min: 1 },
   totalRooms: { type: Number, required: true, min: 1, default: 1 },
   bed: { type: String, trim: true, maxlength: 80 },
+  // Extra beds, for guests beyond `maxOccupancy`: the price of one bed a night, and how many fit
+  // in a room. Without a price the room has no extra beds.
+  extraBedPrice: { type: Number, min: 0 },
+  // What the owner charges us for one extra bed a night. Only admins see it.
+  extraBedCost: { type: Number, min: 0, select: false },
+  maxExtraBeds: { type: Number, min: 0, max: 5 },
   features: [{ type: String, trim: true }],
   images: [{ type: String, trim: true }]
 });

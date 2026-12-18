@@ -625,7 +625,7 @@ const DetailsModal = ({ booking: b, onClose, onChanged, onRecordPayment, onInvoi
                     <Row label="Dates">{bookingDates(b)}</Row>
                     <Row label="Duration">{stayLength(b)}</Row>
                     <Row label="Guests" last={!b.stayId && !b.tourPackageId}>{plural(b.numberOfPeople, 'Person', 'People')}</Row>
-                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{isWholeBooking(b) ? WHOLE_NAME : `${b.numberOfRooms || 1}${b.roomTypeName ? ` × ${b.roomTypeName}` : ''}`}</Row>}
+                    {(b.stayId || b.tourPackageId) && <Row label="Rooms">{isWholeBooking(b) ? WHOLE_NAME : `${b.numberOfRooms || 1}${b.roomTypeName ? ` × ${b.roomTypeName}` : ''}${b.extraBeds > 0 ? ` + ${plural(b.extraBeds, 'extra bed')}` : ''}`}</Row>}
                     {b.mealPlan && <Row label="Meals">{mealLabel(b.mealPlan)}{b.pricing?.mealsTotal ? ` (${formatMoney(b.pricing.mealsTotal)})` : ''}</Row>}
                     {(b.stayId || b.tourPackageId) && <Row label={b.tourPackageId ? 'Package Cost' : 'Stay Cost'} last>{formatMoney(b.pricing?.stayTotal)}</Row>}
                   </div>

@@ -5,7 +5,7 @@ const Sightseeing = require('../models/Sightseeing');
 const AirportTransfer = require('../models/AirportTransfer');
 const { DAY_MS, dayNumber, dayToDate, nightsOf } = require('./dates');
 const {
-  unitFor, stayQuote, mealPlanOf, MEAL_LABELS
+  unitFor, stayQuote, roomsFor, mealPlanOf, MEAL_LABELS
 } = require('./stayRates');
 const { guestStayName } = require('./catalog');
 
@@ -253,7 +253,7 @@ const calculateTripPricing = async ({
   if (stayId) {
     if (!mongoose.isValidObjectId(String(stayId))) throw new BookingInputError('Please choose a valid stay.');
     stay = await Stay.findOne({ _id: stayId, isActive: true })
-      .select('+costPerNight +roomTypes.costPerNight +mealPlans.costPerPerson');
+      .select('+costPerNight +roomTypes.costPerNight +roomTypes.extraBedCost +mealPlans.costPerPerson');
     if (!stay) throw new BookingInputError('The selected stay is no longer available.', 404);
     const name = guestStayName(stay);
 
@@ -263,7 +263,7 @@ const calculateTripPricing = async ({
     const where = unit.name ? `The ${unit.name} at ${name}` : name;
 
     const occupancy = unit.maxOccupancy;
-    const minRooms = Math.ceil(guests / occupancy);
+    const minRooms = roomsFor(unit, guests);
     rooms = numberOfRooms === undefined || numberOfRooms === null || numberOfRooms === '' || unit.whole
       ? minRooms
       : parseRoomCount(numberOfRooms);
@@ -271,7 +271,8 @@ const calculateTripPricing = async ({
       throw new BookingInputError(`${name} as a full property takes up to ${occupancy} guests. Please choose rooms for a bigger group, or message us.`);
     }
     if (rooms < minRooms) {
-      throw new BookingInputError(`${where} sleeps up to ${occupancy} per room, so ${guests} travellers need at least ${minRooms} rooms.`);
+      const beds = unit.maxExtraBeds ? ` (${occupancy + unit.maxExtraBeds} with extra beds)` : '';
+      throw new BookingInputError(`${where} sleeps up to ${occupancy} per room${beds}, so ${guests} travellers need at least ${minRooms} rooms.`);
     }
     if (rooms > unit.totalRooms) {
       throw new BookingInputError(`${where} has only ${unit.totalRooms} room(s). Please choose fewer rooms or another ${unit.name ? 'room' : 'stay'}.`);
@@ -321,7 +322,7 @@ const calculateTripPricing = async ({
   }
 
   const quote = stay ? stayQuote(stay, unit, nightsOf(start, end), rooms, guests, meal) : null;
-  const stayTotal = quote ? quote.roomTotal : 0;
+  const stayTotal = quote ? quote.stayTotal : 0;
   const mealsTotal = quote ? quote.mealsTotal : 0;
   const transportationTotal = transportation ? transportation.pricePerDay * nights * vehicles : 0;
   const sightseeingTotal = pricedActivities.reduce((total, a) => total + a.price, 0);
@@ -340,6 +341,7 @@ const calculateTripPricing = async ({
     roomTypeName: unit && unit.name ? unit.name : undefined,
     mealPlan: meal ? meal.plan : undefined,
     numberOfRooms: rooms,
+    extraBeds: quote ? quote.extraBeds : 0,
     transportationId: transportation ? transportation._id : undefined,
     vehicleCount: transportation ? vehicles : undefined,
     sightseeingIds: [...new Set(schedule.map((s) => s.sightseeing))],
@@ -359,7 +361,7 @@ const calculateTripPricing = async ({
       grandTotal: stayTotal + mealsTotal + transportationTotal + sightseeingTotal + airport.total
     },
     costTotal: costTotal === null ? undefined : costTotal,
-    // What we pay the stay's owner (rooms and meals), for the owner payout.
+    // What we pay the stay's owner (rooms, extra beds and meals), for the owner payout.
     stayCost: quote && quote.ownerCost !== null ? quote.ownerCost : undefined,
     // What we pay the vehicle's rental agency.
     vehicleCost: transportation && vehicleCost !== null ? vehicleCost : undefined,
@@ -369,6 +371,8 @@ const calculateTripPricing = async ({
       nights: quote ? quote.nightly.map(({ day, price, percent, label }) => ({ date: dayToDate(day), price, percent, label })) : [],
       rooms,
       roomTypeName: unit && unit.name ? unit.name : undefined,
+      // Part of pricing.stayTotal.
+      bedsTotal: quote ? quote.bedsTotal : 0,
       mealsPerPerson: meal ? meal.pricePerPerson : undefined,
       activities: pricedActivities.map((a) => ({
         sightseeing: a.entry.sightseeing,

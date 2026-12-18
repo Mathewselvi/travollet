@@ -84,7 +84,7 @@ const pick = (body, fields, refFields = []) => {
 };
 
 // Private details only admins see: buying prices, the exact location, owners and operators.
-const STAY_PRIVATE = '+costPerNight +roomTypes.costPerNight +wholeProperty.costPerNight +mealPlans.costPerPerson +address +mapLink +coordinates '
+const STAY_PRIVATE = '+costPerNight +roomTypes.costPerNight +roomTypes.extraBedCost +wholeProperty.costPerNight +mealPlans.costPerPerson +address +mapLink +coordinates '
   + '+arrivalNote +frontDeskPhone +ownerName +ownerPhone +ownerWhatsapp +payoutDetails';
 const VEHICLE_PRIVATE = '+costPerDay +agency +handoverNote';
 const ACTIVITY_PRIVATE = '+costPerPerson +privateCost +meetingPoint +coordinates +operatorName +operatorPhone';
@@ -146,6 +146,25 @@ const prepareWholeProperty = (data) => {
   };
 };
 
+// Each room's extra beds: a price (0 when free) and how many fit in the room (1 when not said),
+// or neither.
+const prepareExtraBeds = (data) => {
+  if (!Array.isArray(data.roomTypes)) return;
+  const empty = (v) => v === undefined || v === null || v === '';
+  data.roomTypes = data.roomTypes.map((room) => {
+    if (!room || typeof room !== 'object') return room;
+    const { extraBedPrice, extraBedCost, maxExtraBeds, ...rest } = room;
+    if (empty(extraBedPrice)) {
+      if (Number(maxExtraBeds) > 0 || Number(extraBedCost) > 0) throw new BookingInputError(`${room.name || 'Room'}: add the extra bed price, or leave all the extra bed boxes empty.`);
+      return rest;
+    }
+    const beds = empty(maxExtraBeds) ? 1 : Number(maxExtraBeds);
+    if (beds === 0) return rest;
+    if (!Number.isInteger(beds) || beds < 0 || beds > 5) throw new BookingInputError(`${room.name || 'Room'}: extra beds per room must be between 0 and 5.`);
+    return { ...rest, extraBedPrice, maxExtraBeds: beds, ...(empty(extraBedCost) ? {} : { extraBedCost }) };
+  });
+};
+
 const prepareStay = async (data, doc) => {
   optionalPhone(data, 'ownerPhone', "The owner's phone");
   optionalPhone(data, 'ownerWhatsapp', "The owner's WhatsApp number");
@@ -160,6 +179,7 @@ const prepareStay = async (data, doc) => {
     const plans = data.mealPlans.map((m) => m && m.plan);
     if (new Set(plans).size !== plans.length) throw new BookingInputError('Each meal plan can be added once.');
   }
+  prepareExtraBeds(data);
   prepareWholeProperty(data);
   // Every stay sells rooms, the full property, or both (stays from before rooms existed keep
   // their own price).
@@ -1367,7 +1387,7 @@ router.get('/stays/:id/calendar', async (req, res) => {
       status: { $in: ['booked', 'confirmed', 'completed'] },
       checkInDate: { $lt: until },
       checkOutDate: { $gt: from }
-    }).select('customer userId status requestExpiresAt checkInDate checkOutDate numberOfRooms numberOfPeople roomTypeName roomTypeId mealPlan')
+    }).select('customer userId status requestExpiresAt checkInDate checkOutDate numberOfRooms extraBeds numberOfPeople roomTypeName roomTypeId mealPlan')
       .populate('userId', 'name').sort({ checkInDate: 1 }),
     ownersOf(stay._id)
   ]);

@@ -67,7 +67,7 @@ export const RESOURCES = [
       { title: 'Basic Information', cols: 2, fields: ['name', 'displayName', 'propertyType', 'location', 'distanceKm', 'driveMinutes'] },
       { title: 'Property Details', cols: 1, fields: ['description', 'amenities', 'images'] },
       { title: 'Full Property', cols: 1, note: 'Some places rent the whole property to one group (all rooms, extra beds included). Choose No if they only rent rooms.', fields: ['wholeProperty'] },
-      { title: 'Rooms', cols: 1, note: 'One card for each kind of room, with how many rooms of that kind there are: for example Deluxe Room × 4 and Superior Room × 2. Guests pick the room, and the calendar keeps track of each kind. Leave it empty if the place is only rented as a full property.', fields: ['roomTypes'] },
+      { title: 'Rooms', cols: 1, note: 'One card for each kind of room, with how many rooms of that kind there are: for example Deluxe Room × 4 and Superior Room × 2. Guests pick the room, and the calendar keeps track of each kind. If a room takes an extra bed, add its price: a bigger group gets it added by itself. Leave the rooms empty if the place is only rented as a full property.', fields: ['roomTypes'] },
       { title: 'Meals, Weekends & Seasons', cols: 1, note: 'These apply to the rooms and to the full property.', fields: ['breakfastIncluded', 'weekendPercent', 'mealPlans', 'seasons'] },
       { title: 'Good to Know', cols: 2, note: 'What guests ask before booking a hill stay. Shown on the stay page.', fields: ['checkInTime', 'checkOutTime', 'view', 'heater', 'hotWater', 'roadAccess', 'mobileSignal', 'wifi', 'houseRules', 'childPolicy'] },
       { title: 'Our Take', cols: 1, note: 'Your honest word on the place. Big booking sites only have strangers\' reviews: this is what makes Travollet different.', fields: ['teamNote', 'headsUp', 'lastVisitedOn'] },
@@ -90,9 +90,12 @@ export const RESOURCES = [
         addLabel: 'Add a Room',
         type: 'rows',
         full: true,
-        cols: 5,
+        cols: 4,
         emptyText: 'No rooms added. Add one card for each kind of room.',
         titleOf: (row) => row.name,
+        check: (row) => (String(row.extraBedPrice ?? '') === '' && (Number(row.maxExtraBeds) > 0 || Number(row.extraBedCost) > 0)
+          ? 'add the extra bed price, or leave all the extra bed boxes empty.'
+          : null),
         // A stay from before rooms existed: its own price becomes its first room, so saving the
         // form keeps selling it the same way.
         fromItem: (item) => (item && !item.roomTypes?.length && !item.wholeProperty && typeof item.pricePerNight === 'number'
@@ -102,9 +105,12 @@ export const RESOURCES = [
           { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Deluxe Room', wide: true },
           { name: 'pricePerNight', label: 'Price / night', type: 'money', required: true },
           { name: 'costPerNight', label: 'Your cost / night', type: 'money' },
-          { name: 'maxOccupancy', label: 'Guests per room', type: 'number', required: true, min: 1, default: 2 },
+          { name: 'maxOccupancy', label: 'Guests per room', type: 'number', required: true, min: 1, default: 2, hint: 'Without extra beds' },
           { name: 'totalRooms', label: 'How many rooms', type: 'number', required: true, min: 1, default: 1 },
           { name: 'bed', label: 'Beds', type: 'text', placeholder: 'e.g. 1 king bed' },
+          { name: 'extraBedPrice', label: 'Extra bed price / night', type: 'money', placeholder: 'e.g. 800', hint: 'Leave empty if the room takes none' },
+          { name: 'extraBedCost', label: 'Your cost / extra bed', type: 'money', placeholder: 'e.g. 600' },
+          { name: 'maxExtraBeds', label: 'Extra beds per room', type: 'number', max: 5, placeholder: 'e.g. 1' },
           { name: 'features', label: 'Features (comma separated)', type: 'tags', placeholder: 'Balcony, Valley view, Bathtub', wide: true },
           { name: 'images', label: 'Room photos', type: 'images', wide: true, hint: 'Optional. The stay photos are used when empty.' }
         ]
