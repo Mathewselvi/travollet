@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { BedDouble, X } from 'lucide-react';
+import RoomPhotos from './RoomPhotos';
 import { lockScroll, unlockScroll } from '../../utils/scroll';
 
 const Amenities = ({ title, items }) => (items.length > 0 && (
@@ -19,9 +20,10 @@ const Amenities = ({ title, items }) => (items.length > 0 && (
   </section>
 ));
 
-// Everything a room has, over the page (from the bottom on phones). Its card shows only the
-// best few. `footer` is the price and the button to choose it.
-const RoomDetailsDialog = ({ name, facts, amenities, footer, onClose }) => {
+// Everything about a room, over the page (from the bottom on phones): its photos and all it has.
+// Its card shows only the best few. For the full property `rooms` lists its rooms:
+// [{ id, name, facts }]. `footer` is the price and the button to choose it.
+const RoomDetailsDialog = ({ name, facts, photos, onPhotos, rooms, amenities, footer, onClose }) => {
   const headingRef = useRef(null);
 
   // Focus the title when it opens; Escape closes. The chat button hides while it is open.
@@ -65,9 +67,25 @@ const RoomDetailsDialog = ({ name, facts, amenities, footer, onClose }) => {
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
-          <Amenities title="What you get" items={amenities.included} />
-          <Amenities title="At extra cost" items={amenities.extra} />
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {photos.length > 0 && <RoomPhotos photos={photos} name={name} onOpen={onPhotos} />}
+          <div className="space-y-6 px-5 py-5 sm:px-6">
+            {rooms.length > 0 && (
+              <section>
+                <h3 className="text-sm font-semibold text-black">All the rooms</h3>
+                <ul className="mt-3 space-y-3">
+                  {rooms.map((room) => (
+                    <li key={room.id} className="flex items-start gap-2.5 text-sm">
+                      <BedDouble className="mt-0.5 h-4 w-4 shrink-0 text-[#153221]" strokeWidth={1.7} aria-hidden="true" />
+                      <span className="min-w-0 break-words text-gray-700">{room.name}<span className="block text-[13px] text-gray-500">{room.facts}</span></span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <Amenities title="What you get" items={amenities.included} />
+            <Amenities title="At extra cost" items={amenities.extra} />
+          </div>
         </div>
         <div className="shrink-0 border-t border-gray-200 px-5 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pt-4 sm:px-6">{footer}</div>
       </div>

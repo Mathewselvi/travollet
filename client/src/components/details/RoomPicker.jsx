@@ -20,34 +20,36 @@ const factsOf = (room) => (room.whole
   : [`Sleeps ${room.maxOccupancy}`, room.bed, extraBedText(room)]
 ).filter(Boolean).join(' · ');
 
-// The price on the left, the button on the right: at the bottom of a room's card and of its
-// amenities. With dates it is the price for the group and the nights.
-const PriceAndButton = ({ room, option, nights, selected, unavailable, onChoose }) => (
-  <div className="flex items-center justify-between gap-3">
-    <p className="min-w-0">
-      <span className="block text-xl font-bold leading-tight text-black">{formatMoney(option?.fits ? option.total : room.pricePerNight)}</span>
-      <span className="block text-xs text-gray-500">
-        {option?.fits
-          ? `${room.whole ? 'Whole place' : roomsText({ numberOfRooms: option.roomsNeeded, extraBeds: option.extraBeds })} · ${plural(nights, 'night')}`
-          : `${room.whole ? 'whole place, ' : ''}per night`}
-      </span>
-    </p>
-    <button
-      type="button"
-      onClick={onChoose}
-      disabled={unavailable}
-      aria-pressed={selected}
-      aria-label={`${selected ? 'Selected' : 'Choose'}: ${room.name}`}
-      className={`flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-5 text-sm font-semibold transition-colors duration-300 ${selected ? 'border-[#153221] bg-[#153221] text-white' : 'border-[#153221] text-[#153221] hover:bg-[#153221] hover:text-white'} disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400`}
-    >
-      {selected ? <><Check size={16} aria-hidden="true" /> Selected</> : 'Choose'}
-    </button>
-  </div>
+// The price a night or, with dates, for the group and the nights.
+const Price = ({ room, option, nights }) => (
+  <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+    <span className="text-xl font-bold leading-tight text-black">{formatMoney(option?.fits ? option.total : room.pricePerNight)}</span>
+    <span className="text-xs text-gray-500">
+      {option?.fits
+        ? `${room.whole ? 'Whole place' : roomsText({ numberOfRooms: option.roomsNeeded, extraBeds: option.extraBeds })} · ${plural(nights, 'night')}`
+        : `${room.whole ? 'whole place, ' : ''}per night`}
+    </span>
+  </p>
 );
 
-// The stay's kinds of room as small cards: photos to swipe, the best of what the room has (the
-// rest one tap away), and the price with the button; with dates, what is free and the price for
-// the nights. The full property, when the stay rents it whole, is the last card.
+const button = 'flex h-11 items-center justify-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-colors duration-300';
+
+const ChooseButton = ({ room, selected, unavailable, onChoose }) => (
+  <button
+    type="button"
+    onClick={onChoose}
+    disabled={unavailable}
+    aria-pressed={selected}
+    aria-label={`${selected ? 'Selected' : 'Choose'}: ${room.name}`}
+    className={`${button} ${selected ? 'border-[#153221] bg-[#153221]/10 text-[#153221]' : 'border-[#153221] bg-[#153221] text-white hover:bg-[#1f4a31]'} disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400`}
+  >
+    {selected ? <><Check size={16} aria-hidden="true" /> Selected</> : 'Choose'}
+  </button>
+);
+
+// The stay's kinds of room as small cards: photos to swipe, the best of what the room has, the
+// price, and buttons for all its details and to choose it; with dates, what is free and the
+// price for the nights. The full property, when the stay rents it whole, is the last card.
 // `onPhotos(photos, name, start)` opens the photos.
 const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPhotos }) => {
   const [detailsOf, setDetailsOf] = useState(null);
@@ -65,7 +67,13 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
       onChoose
     };
   };
+  const photosOf = (room) => {
+    const real = (list) => (list || []).filter((src) => src && src.trim());
+    const own = real(room.images);
+    return [...new Set(own.length ? own : real(stay.images).slice(0, room.whole ? undefined : 1))];
+  };
   const open = rooms.find((room) => room._id === detailsOf);
+  const openPrice = open && priceOf(open, () => { setDetailsOf(null); onSelect(open._id); });
 
   return (
     <section aria-labelledby="rooms-title">
@@ -77,8 +85,7 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
         {rooms.map((room) => {
           const price = priceOf(room, () => onSelect(room._id));
           const state = availability(price.option, guests);
-          const own = (room.images || []).filter((src) => src && src.trim());
-          const photos = [...new Set(own.length ? own : (stay.images || []).filter((src) => src && src.trim()).slice(0, room.whole ? undefined : 1))];
+          const photos = photosOf(room);
           const highlights = roomHighlights(room);
           const more = roomAmenities(room).count - highlights.length;
           return (
@@ -107,7 +114,15 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
                   </p>
                 )}
                 <div className="mt-auto pt-4">
-                  <div className="border-t border-gray-100 pt-4"><PriceAndButton {...price} /></div>
+                  <div className="border-t border-gray-100 pt-4">
+                    <Price {...price} />
+                    <div className="mt-3 grid grid-cols-2 gap-3">
+                      <button type="button" onClick={() => setDetailsOf(room._id)} className={`${button} border-gray-300 text-black hover:border-black`}>
+                        View Details<span className="sr-only">: {room.name}</span>
+                      </button>
+                      <ChooseButton {...price} />
+                    </div>
+                  </div>
                 </div>
               </div>
             </li>
@@ -118,9 +133,17 @@ const RoomPicker = ({ stay, options, guests, nights, selectedId, onSelect, onPho
         <RoomDetailsDialog
           name={open.name}
           facts={factsOf(open)}
-          amenities={roomAmenities(open)}
+          photos={photosOf(open)}
+          onPhotos={(start) => { setDetailsOf(null); onPhotos(photosOf(open), open.name, start); }}
+          // The full property comes with every room (extra beds in the price) and all the stay has.
+          rooms={open.whole && open.rooms > 1 ? rooms.filter((room) => !room.whole).map((room) => ({
+            id: room._id,
+            name: `${room.totalRooms || 1} × ${room.name}`,
+            facts: factsOf({ ...room, maxExtraBeds: 0 })
+          })) : []}
+          amenities={roomAmenities(open.whole ? { features: stay.amenities } : open)}
           onClose={() => setDetailsOf(null)}
-          footer={<PriceAndButton {...priceOf(open, () => { setDetailsOf(null); onSelect(open._id); })} />}
+          footer={<div className="flex items-center justify-between gap-3"><Price {...openPrice} /><ChooseButton {...openPrice} /></div>}
         />
       )}
     </section>

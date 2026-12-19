@@ -1293,6 +1293,21 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     await expectText(all, 'At extra cost');
     await all.getByText('Mineral Water', { exact: true }).waitFor();
     await all.getByRole('button', { name: 'Close' }).click();
+    // The View Details button opens the same, on every card; the full property's lists its rooms.
+    await room.getByRole('button', { name: /^View Details/ }).click();
+    await expectText(all, 'Dental Kit');
+    await epage.keyboard.press('Escape');
+    await all.waitFor({ state: 'detached' });
+    await epage.getByRole('button', { name: /^View Details\s*: Full Property/ }).click();
+    const place = epage.getByRole('dialog', { name: 'Full Property' });
+    await expectText(place, '4 × Deluxe Room');
+    await expectText(place, '2 × Superior Room');
+    await epage.screenshot({ path: path.join(SHOTS, 'full-property-details.png') });
+    await place.getByRole('button', { name: 'Choose: Full Property' }).click();
+    await place.waitFor({ state: 'detached' });
+    await epage.getByRole('button', { name: 'Selected: Full Property' }).waitFor();
+    await room.getByRole('button', { name: 'Choose: Superior Room' }).click();
+    await expectText(card, '1 extra bed × 2 nights');
     // A second room instead of the extra bed.
     await card.getByRole('button', { name: 'Request to Book' }).click();
     const request = epage.getByRole('dialog', { name: 'Green Estate' });
