@@ -134,8 +134,10 @@ const touch = async (page) => {
   const cdp = await page.context().newCDPSession(page);
   const send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
   return {
-    swipe: async (from, to, steps = 10) => {
+    // `held`: waits for something to happen while the finger rests, before it moves (press and hold).
+    swipe: async (from, to, steps = 10, held = null) => {
       await send('touchStart', [from]);
+      if (held) await held();
       for (let i = 1; i <= steps; i += 1) {
         await send('touchMove', [{ x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps }]);
         await page.waitForTimeout(16);
@@ -1205,6 +1207,67 @@ const waitForHeroVideo = (page) => page.waitForFunction(() => {
     if (saved.images.length !== 2 || !saved.images.every((src) => src.startsWith('https://res.cloudinary.com/democloud/'))) throw new Error(`saved ${saved.images.join(' ')}`);
     await apage.screenshot({ path: path.join(SHOTS, 'admin-destinations.png'), fullPage: true });
   });
+  // The photos of a form (see PhotoGrid.jsx): the middle of one, and the saved order as numbers.
+  const photoAt = async (page, index) => {
+    const photo = page.locator('[data-photo]').nth(index);
+    await photo.scrollIntoViewIfNeeded();
+    const box = await photo.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 3 };
+  };
+  const topStation = async () => (await api('/user/destinations')).find((d) => d.name === 'Top Station');
+  await step(apage, 'arrange photos: drag one to its new place, or make it the cover', async () => {
+    const before = await topStation();
+    await apage.goto(`${BASE}/admin/destinations/${before._id}`);
+    await apage.getByLabel('Option 2: Image URL').fill('https://example.com/three.jpg\nhttps://example.com/four.jpg');
+    await apage.getByRole('button', { name: 'Add', exact: true }).click();
+    await apage.locator('[data-photo]').nth(3).waitFor();
+    await apage.getByRole('button', { name: 'Save Changes' }).click();
+    await expectText(apage, 'Place saved');
+    const [a, b, c, d] = (await topStation()).images;
+    await expectText(apage, 'Drag a photo to its new place.');
+    const from = await photoAt(apage, 3);
+    const to = await photoAt(apage, 1);
+    await apage.mouse.move(from.x, from.y);
+    await apage.mouse.down();
+    await apage.mouse.move(to.x, to.y, { steps: 8 });
+    await apage.screenshot({ path: path.join(SHOTS, 'admin-photo-drag.png') });
+    await apage.mouse.up();
+    await expectText(apage, 'Not saved yet');
+    await apage.getByRole('button', { name: 'Make photo 3 the cover' }).click();
+    await apage.getByRole('button', { name: 'Save & Close' }).click();
+    await apage.waitForURL(/\/admin\/destinations$/);
+    const saved = (await topStation()).images;
+    if (saved.join() !== [b, a, d, c].join()) throw new Error(`the photos are saved as ${saved.map((src) => [a, b, c, d].indexOf(src) + 1).join(', ')}, not 2, 1, 4, 3`);
+  });
+  const adminPhone = await newContext(browser, { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, storageState: await adminCtx.storageState() });
+  const aphone = await adminPhone.newPage();
+  watch(aphone, 'admin phone');
+  await step(aphone, 'arrange photos on a phone: a swipe scrolls the page, press and hold moves the photo', async () => {
+    const { _id, images } = await topStation();
+    await aphone.goto(`${BASE}/admin/destinations/${_id}`);
+    await aphone.locator('[data-photo]').nth(3).waitFor();
+    const finger = await touch(aphone);
+    const top = () => aphone.evaluate(() => window.scrollY);
+    await aphone.locator('[data-photo]').first().evaluate((el) => window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - 200));
+    const start = await top();
+    const photo = await photoAt(aphone, 3);
+    await finger.swipe(photo, { x: photo.x, y: photo.y - 120 });
+    await aphone.waitForFunction((y) => window.scrollY > y + 30, start);
+    await expectText(aphone, 'All changes saved');
+    await aphone.locator('[data-photo]').first().evaluate((el) => window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - 200));
+    await aphone.waitForTimeout(300);
+    const held = await top();
+    await finger.swipe(await photoAt(aphone, 3), await photoAt(aphone, 0), 10, () => aphone.locator('[data-photo].ring-2').waitFor());
+    await expectText(aphone, 'Not saved yet');
+    if (await top() !== held) throw new Error('the page moved while the photo was dragged');
+    await finger.detach();
+    await aphone.getByRole('button', { name: /^Save( Changes)?$/ }).click();
+    await expectText(aphone, 'Place saved');
+    const saved = (await topStation()).images;
+    if (saved.join() !== [images[3], images[0], images[1], images[2]].join()) throw new Error(`the photos are saved as ${saved.map((src) => images.indexOf(src) + 1).join(', ')}, not 4, 1, 2, 3`);
+  });
+  await adminPhone.close();
+  await apage.goto(`${BASE}/admin/destinations`);
   await step(apage, 'add a stay with rooms and the full property: property details first, then one card per kind of room', async () => {
     await apage.getByRole('link', { name: 'Stays' }).click();
     await apage.getByRole('link', { name: 'Add New Stay' }).click();

@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import ImageLinkField from './ImageLinkField';
+import PhotoGrid from './PhotoGrid';
 import { uploadImages } from '../../utils/upload';
-import { handleImageError, optimizedImage } from '../../utils/images';
 import { toast } from '../../utils/toast';
 
 const OPTION = 'block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2';
 
-// Add photos in either of two ways (upload from the device, or paste an image URL), reorder and
-// remove them.
+// Add photos in either of two ways (upload from the device, or paste an image URL), then arrange or
+// remove them (see PhotoGrid).
 // value: array of URLs (multiple) or a single URL string (single).
 const ImageUploader = ({ value, onChange, multiple = true, hint }) => {
   const inputId = useId();
@@ -43,35 +43,9 @@ const ImageUploader = ({ value, onChange, multiple = true, hint }) => {
     toast.success(`${added.length} photo${added.length > 1 ? 's' : ''} added`);
   };
 
-  const move = (index, delta) => {
-    const next = [...images];
-    const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    setImages(next);
-  };
-
   return (
     <div>
-      {images.length > 0 && (
-        <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 mb-4">
-          {images.map((src, index) => (
-            <li key={`${src}-${index}`} className="relative rounded-lg overflow-hidden border border-gray-200 bg-gray-50">
-              <img src={optimizedImage(src, 400)} alt={`Photo ${index + 1}`} className="w-full aspect-[4/3] object-cover" onError={handleImageError} />
-              {multiple && index === 0 && <span className="absolute top-1 left-1 bg-black text-white text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded">Cover</span>}
-              <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/60 text-white text-xs">
-                {multiple ? (
-                  <span className="flex">
-                    <button type="button" onClick={() => move(index, -1)} disabled={index === 0} className="px-2 py-1 disabled:opacity-30" aria-label={`Move photo ${index + 1} left`}>←</button>
-                    <button type="button" onClick={() => move(index, 1)} disabled={index === images.length - 1} className="px-2 py-1 disabled:opacity-30" aria-label={`Move photo ${index + 1} right`}>→</button>
-                  </span>
-                ) : <span />}
-                <button type="button" onClick={() => setImages(images.filter((_, i) => i !== index))} className="px-2 py-1 font-bold" aria-label={`Remove photo ${index + 1}`}>Remove</button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
+      {images.length > 0 && <PhotoGrid images={images} onChange={setImages} sortable={multiple} />}
 
       <div className="grid grid-cols-1 md:grid-cols-2 border border-gray-200 rounded-lg bg-gray-50 divide-y md:divide-y-0 md:divide-x divide-gray-200">
         <div className="p-4">
