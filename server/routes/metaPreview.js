@@ -94,7 +94,7 @@ router.get('/', async (req, res) => {
 
   // Parse /stays/:id, /destinations/:id, /activity/:id, /packages/:id,
   // /category/:id and the main listing pages.
-  const [, section, id] = (rawUrl.match(/^\/(stays|destinations|activity|packages|transport|category)(?:\/([^/?#]+))?/) || []);
+  const [, section, id] = (rawUrl.match(/^\/(stays|destinations|activity|packages|transport|vehicles|experiences|gallery|category)(?:\/([^/?#]+))?/) || []);
 
   try {
     if (section === 'stays' && isValidId(id)) {
@@ -165,9 +165,10 @@ router.get('/', async (req, res) => {
       experiences: ['Things to Do in Munnar', 'Jeep safaris, tea estates, treks and boat rides.'],
       packages: ['Munnar Tour Packages', 'Ready-made Munnar trips with stay, transport and sightseeing.'],
       destinations: ['Destinations in Munnar', 'Top spots to visit in and around Munnar, Kerala.'],
-      vehicles: ['Bikes & Vehicles in Munnar', 'Bikes, scooters and cabs for hire in Munnar.']
+      vehicles: ['Bikes & Vehicles in Munnar', 'Bikes, scooters and cabs for hire in Munnar.'],
+      gallery: ['Photos from Munnar', 'Photos from stays, experiences and local sights around Munnar.']
     };
-    const [t, d] = SECTION_META[section] || [`${SITE_NAME} | Munnar Trips`, DEFAULT_DESC];
+    const [t, d] = SECTION_META[section] || ['Munnar Trips', DEFAULT_DESC];
     return send({ title: `${t} | ${SITE_NAME}`, description: d, image: DEFAULT_IMAGE });
   } catch (err) {
     console.error('[meta-preview]', err.message);
