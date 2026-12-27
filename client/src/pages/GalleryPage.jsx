@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import SlideShowButton from '../components/common/SlideShowButton';
 import { useContent } from '../context/hooks';
 import { galleryAPI } from '../utils/api';
-import { handleImageError, hideBrokenImage, optimizedImage, preloadImage } from '../utils/images';
+import { handleImageError, hideBrokenImage, optimizedImage, preloadImage, srcSetFor } from '../utils/images';
 import { lockScroll, unlockScroll } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useAutoSlide, { lessMotion } from '../utils/useAutoSlide';
@@ -64,13 +64,15 @@ const GalleryPage = () => {
   };
 
   const open = images && isOpen ? images[openIndex] : null;
-  const heroImage = contentLoading ? null : optimizedImage(content.gallery_hero_bg || HERO_IMAGE, 2000);
+  const heroRaw = content.gallery_hero_bg || HERO_IMAGE;
+  const heroImage = contentLoading ? null : optimizedImage(heroRaw, 1200);
+  const heroSrcSet = !contentLoading ? (srcSetFor(heroRaw, [600, 900, 1200, 1800]) || undefined) : undefined;
 
   return (
     <div className="min-h-screen bg-white">
       <div className="relative min-h-[60vh] md:min-h-[70vh] w-full overflow-hidden flex items-center justify-center bg-black">
         <div className="absolute inset-0 z-0">
-          {heroImage && <img src={heroImage} alt="" fetchPriority="high" onError={hideBrokenImage} className="w-full h-full object-cover" />}
+          {heroImage && <img src={heroImage} srcSet={heroSrcSet} sizes={heroSrcSet ? '100vw' : undefined} alt="" fetchPriority="high" onError={hideBrokenImage} className="w-full h-full object-cover" />}
           <div className="absolute inset-0 bg-black/50"></div>
         </div>
 
@@ -107,7 +109,9 @@ const GalleryPage = () => {
                 aria-label={`Open photo${image.caption ? `: ${image.caption}` : ` ${index + 1}`}`}
               >
                 <img
-                  src={optimizedImage(image.imageUrl, 900)}
+                  src={optimizedImage(image.imageUrl, 600)}
+                  srcSet={srcSetFor(image.imageUrl, [300, 600, 900]) || undefined}
+                  sizes="(min-width: 1024px) 33vw, (min-width: 768px) 50vw, 100vw"
                   alt=""
                   loading="lazy"
                   decoding="async"

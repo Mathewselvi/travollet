@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import Stars from './common/Stars';
 import SaveButton from './details/SaveButton';
 import { formatMoney, plural, vehicleTypeLabel } from '../utils/format';
-import { firstImage, handleImageError } from '../utils/images';
+import { handleImageError, optimizedImage, srcSetFor } from '../utils/images';
 import { vehicleLine } from '../utils/vehicleInfo';
 import { wholeOf } from '../utils/stayRooms';
 
@@ -43,7 +43,8 @@ const ItemCard = ({ item, type, note, action, query = '' }) => {
       ? `${formatMoney(item.privatePrice)} / group`
       : `${formatMoney(item.pricePerPerson)} / person`
   }[kind];
-  const hasImage = (item.images || []).some((src) => src && src.trim()) || item.image;
+  const rawImg = (item.images || []).find((src) => src && src.trim()) || item.image || null;
+  const hasImage = Boolean(rawImg);
   const whole = kind === 'stay' ? wholeOf(item) : null;
   const wholeOnly = Boolean(whole) && !(item.roomTypes || []).some((room) => !room.whole);
   const checked = kind !== 'transport' && (item.teamNote || item.lastVisitedOn);
@@ -55,7 +56,9 @@ const ItemCard = ({ item, type, note, action, query = '' }) => {
         <Link to={link} className="block h-56 overflow-hidden relative" tabIndex={-1} aria-hidden="true">
           {hasImage ? (
             <img
-              src={firstImage(item, 700)}
+              src={optimizedImage(rawImg, 600)}
+              srcSet={srcSetFor(rawImg, [300, 600, 900]) || undefined}
+              sizes="(min-width: 1280px) 25vw, (min-width: 768px) 50vw, 100vw"
               alt={item.name}
               loading="lazy"
               decoding="async"

@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import PageHero from '../components/ui/PageHero';
 import SkeletonLoader from '../components/common/SkeletonLoader';
 import { userAPI } from '../utils/api';
-import { firstImage, handleImageError } from '../utils/images';
+import { handleImageError, optimizedImage, srcSetFor } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
 import CustomizeCTA from '../components/CustomizeCTA';
@@ -58,12 +58,16 @@ const Destinations = () => {
       <div className="max-w-7xl mx-auto px-6 py-24">
         <CustomizeCTA className="mb-16" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
-          {list.map((place) => (
+          {list.map((place) => {
+            const rawImg = (place.images || []).find((s) => s && s.trim()) || place.image || null;
+            return (
             <Link key={place._id} to={`/destinations/${place._id}`} className="group cursor-pointer block">
               <div className="relative h-[400px] rounded-2xl overflow-hidden mb-6 shadow-md hover:shadow-xl transition-shadow duration-300 bg-gray-200">
                 <div className="absolute inset-0 bg-black/20 z-10 group-hover:bg-black/0 transition-colors duration-500"></div>
                 <img
-                  src={firstImage(place, 800)}
+                  src={rawImg ? optimizedImage(rawImg, 800) : undefined}
+                  srcSet={rawImg ? (srcSetFor(rawImg, [400, 800, 1200]) || undefined) : undefined}
+                  sizes="(min-width: 1024px) 33vw, (min-width: 768px) 50vw, 100vw"
                   alt={place.name}
                   loading="lazy"
                   decoding="async"
@@ -80,7 +84,8 @@ const Destinations = () => {
               </div>
               <p className="text-gray-600 line-clamp-2 px-2 group-hover:text-black transition-colors">{place.description}</p>
             </Link>
-          ))}
+            );
+          })}
         </div>
 
         {error && !destinations && (

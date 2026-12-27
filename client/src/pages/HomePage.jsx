@@ -5,7 +5,7 @@ import FindStayForm from '../components/findStay/FindStayForm';
 import useFindStay from '../components/findStay/useFindStay';
 import StoryPhoto from '../components/common/StoryPhoto';
 import { useCatalog, useContent } from '../context/hooks';
-import { hideBrokenImage, optimizedImage } from '../utils/images';
+import { hideBrokenImage, optimizedImage, srcSetFor } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
 import usePageMeta from '../utils/usePageMeta';
@@ -53,7 +53,9 @@ const ServiceCard = ({ service, image, copy }) => {
       className={`group relative mr-4 block h-[208px] w-[78vw] max-w-[320px] shrink-0 overflow-hidden rounded-2xl bg-[#1c3326] shadow-[0_14px_30px_-16px_rgba(16,36,24,0.55)] sm:h-[220px] lg:mr-0 lg:aspect-[7/6] lg:h-auto lg:w-auto lg:max-w-none ${copy ? 'lg:hidden' : ''}`}
     >
       <img
-        src={optimizedImage(image, 800)}
+        src={optimizedImage(image, 600)}
+        srcSet={srcSetFor(image, [300, 600, 900]) || undefined}
+        sizes="(min-width: 1024px) 25vw, min(320px, 78vw)"
         alt=""
         loading="lazy"
         decoding="async"
@@ -120,7 +122,9 @@ const StyleCard = ({ category, image, index, copy }) => (
   >
     <div className="absolute inset-0">
       <img
-        src={optimizedImage(image, 1000)}
+        src={optimizedImage(image, 800)}
+        srcSet={srcSetFor(image, [400, 800, 1200]) || undefined}
+        sizes="(min-width: 768px) 33vw, 85vw"
         alt={category.title}
         loading="lazy"
         decoding="async"
@@ -153,6 +157,8 @@ const HomePage = () => {
   const { content } = useContent();
   const { has } = useCatalog();
   const hero = useHeroVideo(content.home_hero_video);
+  const heroBgRaw = content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop';
+  const heroBgSrcSet = srcSetFor(heroBgRaw, [600, 900, 1200, 1800]) || undefined;
 
   // Only show service cards that have items; stays always show.
   const visibleServices = useMemo(() => SERVICES.filter((s) => !SERVICE_HAS[s.to] || has[SERVICE_HAS[s.to]]), [has]);
@@ -184,7 +190,9 @@ const HomePage = () => {
     <div className="min-h-screen bg-white overflow-x-hidden">
       <section className="relative isolate flex flex-col overflow-hidden bg-[#10241a] text-white lg:min-h-[max(620px,72vh)]">
         <img
-          src={optimizedImage(content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop', 2000)}
+          src={optimizedImage(heroBgRaw, 1200)}
+          srcSet={heroBgSrcSet}
+          sizes={heroBgSrcSet ? '100vw' : undefined}
           alt=""
           fetchPriority="high"
           onLoad={hero.photoReady}
@@ -357,6 +365,8 @@ const HomePage = () => {
               {content.home_philosophy_bg ? (
                 <StoryPhoto
                   src={optimizedImage(content.home_philosophy_bg, 1300)}
+                  srcSet={srcSetFor(content.home_philosophy_bg, [600, 900, 1300]) || undefined}
+                  sizes="(min-width: 1024px) 50vw, 100vw"
                   alt="Our Story"
                   loading="lazy"
                   decoding="async"

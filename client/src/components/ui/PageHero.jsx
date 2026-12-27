@@ -1,5 +1,5 @@
 import { useContent } from '../../context/hooks';
-import { hideBrokenImage, optimizedImage } from '../../utils/images';
+import { hideBrokenImage, optimizedImage, srcSetFor } from '../../utils/images';
 
 // Full-width photo banner at the top of public pages, as in the original design: centred white
 // title (with an optional gold word), light subtitle. The photo can be replaced in
@@ -9,7 +9,9 @@ import { hideBrokenImage, optimizedImage } from '../../utils/images';
 const PageHero = ({ imageKey, fallback, eyebrow, title, subtitle, children, className = 'min-h-[60vh]', overlay = 'bg-black/40' }) => {
   const { content, loading } = useContent();
   // Wait for the site images, so the built-in photo doesn't flash before the owner's own.
-  const src = loading ? null : optimizedImage((imageKey && content[imageKey]) || fallback, 2000);
+  const rawUrl = (imageKey && content[imageKey]) || fallback;
+  const src = loading ? null : optimizedImage(rawUrl, 1200);
+  const srcSet = !loading ? (srcSetFor(rawUrl, [600, 900, 1200, 1800]) || undefined) : undefined;
 
   return (
     <div className={`relative flex items-center justify-center overflow-hidden bg-gray-900 ${className}`}>
@@ -17,6 +19,8 @@ const PageHero = ({ imageKey, fallback, eyebrow, title, subtitle, children, clas
         {src && (
           <img
             src={src}
+            srcSet={srcSet}
+            sizes={srcSet ? '100vw' : undefined}
             alt=""
             fetchPriority="high"
             onError={hideBrokenImage}
