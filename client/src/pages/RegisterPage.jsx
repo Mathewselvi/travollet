@@ -50,7 +50,7 @@ const RegisterPage = () => {
       fallbackImage="https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?auto=format&fit=crop&w=1500&q=80"
       variant="bottom"
       heading={<>Start Your <br />Journey</>}
-      text="Join our exclusive community of travelers and unlock a world of premium experiences."
+      text="Create a free account to track your Munnar trip requests and booking updates."
     >
       <AuthHeading title="Create Account" subtitle="Sign up to get started with Travollet" />
       <AuthError>{error}</AuthError>

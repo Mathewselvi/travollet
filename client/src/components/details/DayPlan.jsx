@@ -9,7 +9,7 @@ const DayPlan = ({ stops = [] }) => (stops.length ? (
           <span className="absolute left-0 top-2 h-[11px] w-[11px] rounded-full bg-gold" aria-hidden="true" />
           {stop.time && <p className="text-sm text-gray-500">{stop.time}</p>}
           <p className="font-semibold text-black">{stop.title}</p>
-          {stop.description && <p className="text-gray-600">{stop.description}</p>}
+          {stop.description && <p className="text-gray-600 whitespace-pre-line">{stop.description}</p>}
         </li>
       ))}
     </ol>

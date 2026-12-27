@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
-import { useAuth, useTrip } from '../context/hooks';
+import { useAuth, useCatalog, useTrip } from '../context/hooks';
 import { lockScroll, unlockScroll } from '../utils/scroll';
 import logo from '../assets/logo.png';
 import { homePath } from '../utils/authRedirect';
@@ -11,12 +11,13 @@ const PHOTO_HERO = [/^\/$/, /^\/packages$/, /^\/destinations(\/[^/]+)?$/, /^\/ex
   /^\/customize$/, /^\/category\/[^/]+$/, /^\/stays(\/[^/]+)?$/, /^\/vehicles$/, /^\/transport\/[^/]+$/, /^\/activity\/[^/]+$/, /^\/about$/, /^\/contact$/, /^\/faq$/,
   /^\/privacy$/, /^\/terms$/, /^\/cancellation-policy$/, /^\/search$/];
 
-const LINKS = [
+// Base nav links; catalog-dependent ones are filtered in the component.
+const BASE_LINKS = [
   { to: '/', label: 'Home' },
-  { to: '/destinations', label: 'Destinations' },
-  { to: '/stays', label: 'Stays' },
-  { to: '/packages', label: 'Packages' },
-  { to: '/experiences', label: 'Experiences' }
+  { to: '/destinations', label: 'Destinations', needs: 'destinations' },
+  { to: '/stays', label: 'Stays', needs: 'stays' },
+  { to: '/packages', label: 'Packages', needs: 'packages' },
+  { to: '/experiences', label: 'Experiences', needs: 'experiences' }
 ];
 
 const mobileLink = 'text-2xl text-white font-medium uppercase tracking-widest hover:text-gold transition-colors';
@@ -24,7 +25,9 @@ const mobileLink = 'text-2xl text-white font-medium uppercase tracking-widest ho
 const Navbar = () => {
   const { isAuthenticated, loading: restoringSession, user, logout } = useAuth();
   const { itemCount } = useTrip();
+  const { has } = useCatalog();
   const { pathname } = useLocation();
+  const LINKS = BASE_LINKS.filter((l) => !l.needs || has[l.needs]);
   const [menuPath, setMenuPath] = useState(null);
   const [isScrolled, setIsScrolled] = useState(false);
 

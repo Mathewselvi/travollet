@@ -9,6 +9,7 @@ import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
 import { extraBedsFor, extraBedText, mostInRoom, roomsText, sleepsText } from '../utils/stayRooms';
 import { visitSource } from '../utils/visitSource';
 import { messageFrom, toast } from '../utils/toast';
+import { trackLead } from '../utils/analytics';
 
 const fieldClass = 'w-full p-4 rounded-xl border border-gray-200 focus:border-black outline-none transition-colors text-lg';
 const labelClass = 'block text-sm font-bold uppercase text-gray-500 mb-3';
@@ -126,6 +127,7 @@ const RequestItemDialog = ({ type, item, search, onClose, initial = {} }) => {
         specialRequests: notes.trim() || undefined,
         attribution: visitSource()
       });
+      trackLead({ type: 'booking-request', value: data.package?.pricing?.grandTotal });
       navigate(`/booking-success/${data.package._id}`, { state: { booking: data.package } });
     } catch (error) {
       toast.error(error);

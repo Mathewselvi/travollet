@@ -1,16 +1,18 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play, Sparkles } from 'lucide-react';
 import FindStayForm from '../components/findStay/FindStayForm';
 import useFindStay from '../components/findStay/useFindStay';
 import StoryPhoto from '../components/common/StoryPhoto';
-import { useContent } from '../context/hooks';
-import { hideBrokenImage, optimizedImage } from '../utils/images';
+import { useCatalog, useContent, useSettings } from '../context/hooks';
+import { hideBrokenImage, optimizedImage, srcSetFor } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
 import { budgetRange } from '../utils/budgets';
 import CustomizeCTA from '../components/CustomizeCTA';
+
 
 const unsplash = (photo) => `https://images.unsplash.com/photo-${photo}?q=80&w=1200&auto=format&fit=crop`;
 
@@ -53,7 +55,9 @@ const ServiceCard = ({ service, image, copy }) => {
       className={`group relative mr-4 block h-[208px] w-[78vw] max-w-[320px] shrink-0 overflow-hidden rounded-2xl bg-[#1c3326] shadow-[0_14px_30px_-16px_rgba(16,36,24,0.55)] sm:h-[220px] lg:mr-0 lg:aspect-[7/6] lg:h-auto lg:w-auto lg:max-w-none ${copy ? 'lg:hidden' : ''}`}
     >
       <img
-        src={optimizedImage(image, 800)}
+        src={optimizedImage(image, 600)}
+        srcSet={srcSetFor(image, [300, 600, 900]) || undefined}
+        sizes="(min-width: 1024px) 25vw, min(320px, 78vw)"
         alt=""
         loading="lazy"
         decoding="async"
@@ -120,7 +124,9 @@ const StyleCard = ({ category, image, index, copy }) => (
   >
     <div className="absolute inset-0">
       <img
-        src={optimizedImage(image, 1000)}
+        src={optimizedImage(image, 800)}
+        srcSet={srcSetFor(image, [400, 800, 1200]) || undefined}
+        sizes="(min-width: 768px) 33vw, 85vw"
         alt={category.title}
         loading="lazy"
         decoding="async"
@@ -143,10 +149,37 @@ const StyleCard = ({ category, image, index, copy }) => (
   </Link>
 );
 
+// Map each service card's route to the has-key that guards it; Stays has no guard.
+const SERVICE_HAS = { '/experiences': 'experiences', '/packages': 'packages', '/vehicles': 'vehicles' };
+// Map each budget category id to its has-key.
+const CATEGORY_HAS = { basic: 'stayBasic', premium: 'stayPremium', luxury: 'stayLuxury' };
+
 const HomePage = () => {
   usePageMeta('');
   const { content } = useContent();
+  const { has } = useCatalog();
+  const { settings } = useSettings();
+  useJsonLd(useMemo(() => ({
+    '@context': 'https://schema.org',
+    '@type': 'TravelAgency',
+    name: settings.businessName || 'Travollet',
+    description: 'Munnar trips planned by locals: handpicked stays, registered local drivers and sightseeing in one request.',
+    url: SITE_URL,
+    ...(settings.phone ? { telephone: settings.phone } : {}),
+    ...(settings.email ? { email: settings.email } : {}),
+    address: { '@type': 'PostalAddress', addressLocality: 'Munnar', addressRegion: 'Kerala', addressCountry: 'IN' },
+    areaServed: 'Munnar, Kerala, India',
+    currenciesAccepted: 'INR',
+    priceRange: '₹₹-₹₹₹₹'
+  }), [settings.businessName, settings.phone, settings.email]));
   const hero = useHeroVideo(content.home_hero_video);
+  const heroBgRaw = content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop';
+  const heroBgSrcSet = srcSetFor(heroBgRaw, [600, 900, 1200, 1800]) || undefined;
+
+  // Only show service cards that have items; stays always show.
+  const visibleServices = useMemo(() => SERVICES.filter((s) => !SERVICE_HAS[s.to] || has[SERVICE_HAS[s.to]]), [has]);
+  // Only show budget style cards for groups that have stays.
+  const visibleCategories = useMemo(() => CATEGORIES.filter((c) => has[CATEGORY_HAS[c.id]]), [has]);
 
   // "Find my stay" in the banner: searching opens the Stays page with the AI's picks first.
   const finder = useFindStay();
@@ -173,7 +206,9 @@ const HomePage = () => {
     <div className="min-h-screen bg-white overflow-x-hidden">
       <section className="relative isolate flex flex-col overflow-hidden bg-[#10241a] text-white lg:min-h-[max(620px,72vh)]">
         <img
-          src={optimizedImage(content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop', 2000)}
+          src={optimizedImage(heroBgRaw, 1200)}
+          srcSet={heroBgSrcSet}
+          sizes={heroBgSrcSet ? '100vw' : undefined}
           alt=""
           fetchPriority="high"
           onLoad={hero.photoReady}
@@ -258,13 +293,13 @@ const HomePage = () => {
             </h2>
           </div>
           <div ref={serviceRow} className="service-row moving-row reveal-on-scroll -mx-5 mt-6 overflow-hidden md:-mx-10 lg:mx-0 lg:mt-7 lg:overflow-visible">
-            <div ref={serviceTrack} className="service-track moving-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:grid-cols-4 lg:gap-4">
-              {[...SERVICES, ...SERVICES].map((service, index) => (
+            <div ref={serviceTrack} className={`service-track moving-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:gap-4 ${visibleServices.length <= 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}>
+              {[...visibleServices, ...visibleServices].map((service, index) => (
                 <ServiceCard
                   key={`${service.key}-${index}`}
                   service={service}
                   image={content[service.key] || unsplash(service.photo)}
-                  copy={index >= SERVICES.length}
+                  copy={index >= visibleServices.length}
                 />
               ))}
             </div>
@@ -272,36 +307,37 @@ const HomePage = () => {
         </div>
       </section>
 
+      {visibleCategories.length > 0 && (
       <section id="journey-style" className="py-24 bg-white">
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex justify-between items-end mb-16 reveal-on-scroll">
             <div>
               <h2 className="text-3xl md:text-4xl font-bold text-black mb-2 uppercase tracking-wide">Your Journey Style</h2>
-              <p className="text-gray-500 font-light text-lg">Choose the perfect way to explore the world.</p>
+              <p className="text-gray-500 font-light text-lg">Choose the right stay for your Munnar trip.</p>
             </div>
             <div className="hidden md:flex">
-              <Link to="/packages" className="btn-unified items-center">
+              <Link to="/stays" className="btn-unified items-center">
                 View All <span className="ml-2">&rarr;</span>
               </Link>
             </div>
           </div>
 
           <div ref={styleRow} className="style-row moving-row -mx-6 overflow-hidden pb-8 hide-scrollbar motion-reduce:snap-x motion-reduce:snap-mandatory md:mx-0 md:overflow-x-auto md:pb-0">
-            <div ref={styleTrack} className="style-track moving-track ml-6 flex w-max md:ml-0 md:grid md:w-auto md:grid-cols-3 md:gap-10">
-              {[...CATEGORIES, ...CATEGORIES].map((category, index) => (
+            <div ref={styleTrack} className={`style-track moving-track ml-6 flex w-max md:ml-0 md:grid md:w-auto md:gap-10 ${visibleCategories.length === 1 ? 'md:grid-cols-1' : visibleCategories.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+              {[...visibleCategories, ...visibleCategories].map((category, index) => (
                 <StyleCard
                   key={`${category.id}-${index}`}
                   category={category}
                   image={content[category.image] || category.fallback}
                   index={index}
-                  copy={index >= CATEGORIES.length}
+                  copy={index >= visibleCategories.length}
                 />
               ))}
             </div>
           </div>
 
           <div className="mt-12 text-center md:hidden reveal-on-scroll">
-            <Link to="/packages" className="btn-unified">
+            <Link to="/stays" className="btn-unified">
               View All <span className="ml-2">&rarr;</span>
             </Link>
           </div>
@@ -309,29 +345,33 @@ const HomePage = () => {
           <CustomizeCTA className="mt-12 md:mt-16 reveal-on-scroll" />
         </div>
       </section>
+      )}
 
       {/* Text above the photo on phones and tablets, beside it on laptops. */}
       <section className="py-20 lg:py-32 bg-gray-50 overflow-hidden">
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex flex-col lg:flex-row items-center gap-14 lg:gap-20">
             <div className="w-full lg:w-1/2 reveal-on-scroll">
-              <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Our Philosophy</span>
+              <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Who We Are</span>
               <h2 className="text-4xl lg:text-6xl font-bold text-black mb-8 leading-tight font-serif">
-                Crafting Unforgettable <br />
-                <span className="text-gray-400">Travel Experiences</span>
+                Munnar Trips,<br />
+                <span className="text-gray-400">Planned Properly</span>
               </h2>
               <p className="text-gray-600 text-xl mb-12 leading-relaxed font-light">
-                We believe that travel is more than just moving from one place to another. It&apos;s about immersion, connection, and transformation.
-                With over a decade of expertise in luxury travel, we curate journeys that go beyond the ordinary.
+                We are a team of locals from Munnar who plan every trip personally — stay, driver, pickups and sightseeing in one request. No guesswork, no call centres.
               </p>
-              <div className="flex gap-16">
+              <div className="flex flex-col sm:flex-row gap-8 sm:gap-16">
                 <div>
-                  <p className="text-5xl font-bold text-black mb-2 font-serif">500+</p>
-                  <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Journeys Created</p>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">Local team in Munnar</p>
+                  <p className="text-gray-400 text-sm leading-snug">We know the roads, the weather and the stays.</p>
                 </div>
                 <div>
-                  <p className="text-5xl font-bold text-black mb-2 font-serif">50+</p>
-                  <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Destinations</p>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">Confirmed by phone or WhatsApp</p>
+                  <p className="text-gray-400 text-sm leading-snug">A real person checks and confirms your booking.</p>
+                </div>
+                <div>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">No online payment</p>
+                  <p className="text-gray-400 text-sm leading-snug">Pay only after we confirm everything with you.</p>
                 </div>
               </div>
             </div>
@@ -341,6 +381,8 @@ const HomePage = () => {
               {content.home_philosophy_bg ? (
                 <StoryPhoto
                   src={optimizedImage(content.home_philosophy_bg, 1300)}
+                  srcSet={srcSetFor(content.home_philosophy_bg, [600, 900, 1300]) || undefined}
+                  sizes="(min-width: 1024px) 50vw, 100vw"
                   alt="Our Story"
                   loading="lazy"
                   decoding="async"

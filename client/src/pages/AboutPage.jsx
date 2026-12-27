@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { useContent, useSettings } from '../context/hooks';
+import { useCatalog, useContent, useSettings } from '../context/hooks';
 import PageHero from '../components/ui/PageHero';
 import StoryPhoto from '../components/common/StoryPhoto';
 import usePageMeta from '../utils/usePageMeta';
@@ -22,6 +22,7 @@ const PROMISES = [
 const AboutPage = () => {
   const { content } = useContent();
   const { settings } = useSettings();
+  const { has } = useCatalog();
   usePageMeta('About us', `Who we are and how ${settings.businessName} plans Munnar trips.`);
 
   const story = settings.aboutText || `${settings.businessName} helps you plan a trip to Munnar without the guesswork. Instead of comparing dozens of hotel sites, taxi numbers and activity operators, you choose what you like in one place and send us a single request.\n\nWe then check availability with our partners, confirm everything with you directly and stay reachable throughout your trip.`;
@@ -108,7 +109,8 @@ const AboutPage = () => {
               <p className="text-gray-600">Start with a ready-made package, or talk to us first.</p>
             </div>
             <div className="flex flex-col sm:flex-row gap-4">
-              <Link to="/packages" className="px-8 py-3 border-2 border-black bg-black text-white text-sm font-medium uppercase tracking-widest whitespace-nowrap text-center transition-all duration-300 hover:bg-gold hover:border-gold hover:text-black hover:-translate-y-1 hover:shadow-lg">View Packages</Link>
+              {has.packages && <Link to="/packages" className="px-8 py-3 border-2 border-black bg-black text-white text-sm font-medium uppercase tracking-widest whitespace-nowrap text-center transition-all duration-300 hover:bg-gold hover:border-gold hover:text-black hover:-translate-y-1 hover:shadow-lg">View Packages</Link>}
+              {has.stays && <Link to="/stays" className="px-8 py-3 border-2 border-black bg-black text-white text-sm font-medium uppercase tracking-widest whitespace-nowrap text-center transition-all duration-300 hover:bg-gold hover:border-gold hover:text-black hover:-translate-y-1 hover:shadow-lg">View Stays</Link>}
               <Link to="/contact" className="btn-unified whitespace-nowrap text-center">Contact Us</Link>
             </div>
           </div>

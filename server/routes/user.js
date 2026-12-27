@@ -5,6 +5,8 @@ const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
 const Destination = require('../models/Destination');
 const AirportTransfer = require('../models/AirportTransfer');
+const Gallery = require('../models/Gallery');
+const TourPackage = require('../models/TourPackage');
 const {
   calculateTripPricing, parseStayDates, parseGuestCount, BookingInputError
 } = require('../utils/pricing');
@@ -501,6 +503,27 @@ router.post('/calculate-price',
 router.get('/airport-transfers', async (req, res) => {
   const transfers = await AirportTransfer.find({ isActive: true }).sort({ price: 1 });
   res.json(transfers);
+});
+
+
+// Active-item counts for every section. The front end uses this to hide links that lead to empty
+// pages, and to show them again the moment items are added.
+router.get('/catalog-counts', async (req, res) => {
+  const [stayDocs, experiences, vehicles, packages, destinations, gallery] = await Promise.all([
+    Stay.find({ isActive: true }).select('pricePerNight').lean(),
+    Sightseeing.countDocuments({ isActive: true }),
+    Transportation.countDocuments({ isActive: true }),
+    TourPackage.countDocuments({ isActive: true }),
+    Destination.countDocuments({ isActive: true }),
+    Gallery.countDocuments()
+  ]);
+  const stays = { basic: 0, premium: 0, luxury: 0 };
+  stayDocs.forEach((s) => {
+    const { budgetOf } = require('../utils/budgets');
+    const id = budgetOf(s.pricePerNight);
+    if (stays[id] !== undefined) stays[id] += 1;
+  });
+  res.json({ stays, experiences, vehicles, packages, destinations, gallery });
 });
 
 module.exports = router;

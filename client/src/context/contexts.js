@@ -6,3 +6,4 @@ export const AuthContext = createContext(null);
 export const ContentContext = createContext(null);
 export const TripContext = createContext(null);
 export const SettingsContext = createContext(null);
+export const CatalogContext = createContext(null);

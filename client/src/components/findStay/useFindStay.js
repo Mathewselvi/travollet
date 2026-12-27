@@ -4,6 +4,7 @@ import { Heart, Leaf, Mountain, Users, Waves } from 'lucide-react';
 import { knownDates } from '../../utils/guestDates';
 import { nightsBetween, todayInput } from '../../utils/format';
 import { useTrip } from '../../context/hooks';
+import { trackSearch } from '../../utils/analytics';
 
 // What guests can tap in "Find my stay" (the server knows the same keys).
 export const WANTS = [
@@ -99,6 +100,7 @@ const useFindStay = ({ start, onDone } = {}) => {
     setError(found);
     if (found) return;
     lastForm = form;
+    trackSearch({ searchType: 'find-my-stay', query: `budget:${form.budget} guests:${form.guests}` });
     navigate(addressFor({
       budget: Math.round(Number(form.budget)),
       guests: Number(form.guests) || 2,

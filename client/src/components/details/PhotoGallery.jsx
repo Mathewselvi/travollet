@@ -1,17 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { handleImageError, optimizedImage } from '../../utils/images';
+import SlideShowButton from '../common/SlideShowButton';
+import { handleImageError, optimizedImage, preloadImage } from '../../utils/images';
 import { lockScroll, unlockScroll } from '../../utils/scroll';
+import useAutoSlide, { lessMotion } from '../../utils/useAutoSlide';
 
-// All the photos of a stay, one at a time over the whole screen: arrows, the arrow keys or a
-// swipe move between them, and the thumbnails jump to one.
+// All the photos of a stay, one at a time over the whole screen. They move on by themselves (with a
+// button to pause); arrows, the arrow keys or a swipe move between them, and the thumbnails jump to one.
 const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
   const count = photos.length;
   const [index, setIndex] = useState(() => Math.min(Math.max(0, start), count - 1));
   const dialogRef = useRef(null);
   const thumbsRef = useRef(null);
+  const photoRef = useRef(null);
   const touchX = useRef(null);
-  const go = (by) => setIndex((i) => (i + by + count) % count);
+  const canPlay = count > 1 && !lessMotion();
+  const [playing, setPlaying] = useState(canPlay);
+  const { hold } = useAutoSlide(photoRef, () => setIndex((i) => (i + 1) % count), playing);
+  const show = (next) => {
+    hold();
+    setIndex(next);
+  };
+  const go = (by) => show((i) => (i + by + count) % count);
 
   const closeRef = useRef(onClose);
   useEffect(() => {
@@ -22,8 +32,10 @@ const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
     dialogRef.current?.focus();
     const onKey = (event) => {
       if (event.key === 'Escape') closeRef.current();
-      if (event.key === 'ArrowRight') setIndex((i) => (i + 1) % count);
-      if (event.key === 'ArrowLeft') setIndex((i) => (i - 1 + count) % count);
+      const by = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!by) return;
+      hold();
+      setIndex((i) => (i + by + count) % count);
     };
     window.addEventListener('keydown', onKey);
     document.body.dataset.modal = 'open';
@@ -34,12 +46,13 @@ const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
       unlockScroll();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
-  }, [count]);
+  }, [count, hold]);
 
-  // Keep the current thumbnail in sight.
+  // Keep the current thumbnail in sight, and have the next photo ready.
   useEffect(() => {
     thumbsRef.current?.children[index]?.scrollIntoView({ block: 'nearest', inline: 'center' });
-  }, [index]);
+    if (count > 1) preloadImage(optimizedImage(photos[(index + 1) % count], 1600));
+  }, [index, count, photos]);
 
   const swipeEnd = (event) => {
     if (touchX.current === null) return;
@@ -62,16 +75,20 @@ const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
     >
       <div className="flex shrink-0 items-center justify-between gap-4 px-4 pb-2 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] md:px-8">
         <p className="min-w-0 truncate text-sm font-medium text-white/80">
-          <span className="font-semibold text-white">{title}</span> · <span aria-live="polite">{index + 1} / {count}</span>
+          <span className="font-semibold text-white">{title}</span> · <span aria-live={playing ? 'off' : 'polite'}>{index + 1} / {count}</span>
         </p>
-        <button type="button" onClick={onClose} aria-label="Close photos" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 transition-colors hover:bg-white/25">
-          <X className="h-5 w-5" aria-hidden="true" />
-        </button>
+        <div className="flex gap-2">
+          {canPlay && <SlideShowButton playing={playing} onToggle={() => setPlaying(!playing)} />}
+          <button type="button" onClick={onClose} aria-label="Close photos" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 transition-colors hover:bg-white/25">
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div
+        ref={photoRef}
         className="relative flex min-h-0 flex-1 items-center justify-center px-3 md:px-20"
-        onTouchStart={(e) => { touchX.current = e.touches[0].clientX; }}
+        onTouchStart={(e) => { hold(); touchX.current = e.touches[0].clientX; }}
         onTouchEnd={swipeEnd}
       >
         <img
@@ -79,7 +96,7 @@ const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
           src={optimizedImage(photos[index], 1600)}
           alt={`${title}, photo ${index + 1} of ${count}`}
           onError={handleImageError}
-          className="max-h-full max-w-full rounded-xl object-contain"
+          className="animate-photo-in max-h-full max-w-full rounded-xl object-contain"
         />
         {count > 1 && (
           <>
@@ -100,7 +117,7 @@ const PhotoGallery = ({ photos, start = 0, title, onClose }) => {
               <button
                 key={src}
                 type="button"
-                onClick={() => setIndex(i)}
+                onClick={() => show(i)}
                 aria-label={`Show photo ${i + 1}`}
                 aria-current={i === index}
                 className={`h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-opacity md:h-16 md:w-24 ${i === index ? 'border-white opacity-100' : 'border-transparent opacity-50 hover:opacity-90'}`}

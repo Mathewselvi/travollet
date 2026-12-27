@@ -2,9 +2,10 @@ import { Link } from 'react-router-dom';
 import PageHero from '../components/ui/PageHero';
 import SkeletonLoader from '../components/common/SkeletonLoader';
 import { userAPI } from '../utils/api';
-import { firstImage, handleImageError } from '../utils/images';
+import { handleImageError, optimizedImage, srcSetFor } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { useCatalog } from '../context/hooks';
 import CustomizeCTA from '../components/CustomizeCTA';
 
 const loadDestinations = () => userAPI.getDestinations().then((r) => r.data);
@@ -16,6 +17,7 @@ const PinIcon = ({ className = 'w-5 h-5', strokeWidth = 2 }) => (
 const Destinations = () => {
   usePageMeta('Places to visit in Munnar', 'Viewpoints, tea estates, waterfalls and quiet villages in and around Munnar.');
   const { data: destinations, loading, error } = useAsync('all', loadDestinations);
+  const { has } = useCatalog();
 
   if (loading && !destinations) {
     return (
@@ -58,12 +60,16 @@ const Destinations = () => {
       <div className="max-w-7xl mx-auto px-6 py-24">
         <CustomizeCTA className="mb-16" />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
-          {list.map((place) => (
+          {list.map((place) => {
+            const rawImg = (place.images || []).find((s) => s && s.trim()) || place.image || null;
+            return (
             <Link key={place._id} to={`/destinations/${place._id}`} className="group cursor-pointer block">
               <div className="relative h-[400px] rounded-2xl overflow-hidden mb-6 shadow-md hover:shadow-xl transition-shadow duration-300 bg-gray-200">
                 <div className="absolute inset-0 bg-black/20 z-10 group-hover:bg-black/0 transition-colors duration-500"></div>
                 <img
-                  src={firstImage(place, 800)}
+                  src={rawImg ? optimizedImage(rawImg, 800) : undefined}
+                  srcSet={rawImg ? (srcSetFor(rawImg, [400, 800, 1200]) || undefined) : undefined}
+                  sizes="(min-width: 1024px) 33vw, (min-width: 768px) 50vw, 100vw"
                   alt={place.name}
                   loading="lazy"
                   decoding="async"
@@ -80,7 +86,8 @@ const Destinations = () => {
               </div>
               <p className="text-gray-600 line-clamp-2 px-2 group-hover:text-black transition-colors">{place.description}</p>
             </Link>
-          ))}
+            );
+          })}
         </div>
 
         {error && !destinations && (
@@ -94,7 +101,12 @@ const Destinations = () => {
           <div className="text-center py-20">
             <PinIcon className="w-16 h-16 text-gray-300 mx-auto mb-6" strokeWidth={1} />
             <h2 className="text-2xl text-gray-900 font-medium mb-3">No Destinations Found</h2>
-            <p className="text-gray-500">New places are being added. Meanwhile, see our <Link to="/packages" className="underline hover:text-black">packages</Link>.</p>
+            <p className="text-gray-500">
+              New places are being added.{' '}
+              {has.packages
+                ? <>Meanwhile, see our <Link to="/packages" className="underline hover:text-black">packages</Link>.</>
+                : <>Meanwhile, browse our <Link to="/stays" className="underline hover:text-black">stays</Link> or <Link to="/experiences" className="underline hover:text-black">experiences</Link>.</>}
+            </p>
           </div>
         )}
       </div>

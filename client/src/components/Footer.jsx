@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useSettings } from '../context/hooks';
+import { useCatalog, useSettings } from '../context/hooks';
 import { publicAPI } from '../utils/api';
 import { formatPhone, telLink } from '../utils/contact';
 import { toast } from '../utils/toast';
@@ -8,6 +8,7 @@ import logo from '../assets/logo.png';
 
 const Footer = () => {
   const { settings } = useSettings();
+  const { has } = useCatalog();
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState('idle'); // idle | sending | done
   const phoneHref = telLink(settings.phone);
@@ -36,7 +37,7 @@ const Footer = () => {
               <img src={logo} alt="Travollet" width="160" height="160" loading="lazy" decoding="async" className="h-40 w-auto brightness-0 invert" />
             </Link>
             <p className="text-gray-400 text-sm leading-relaxed mb-6">
-              Curating extraordinary journeys for the modern explorer. We believe in travel that transforms.
+              Munnar trips planned by locals. Stay, driver and sightseeing in one request — confirmed personally.
             </p>
             {(phoneHref || settings.email) && (
               <p className="text-gray-400 text-sm leading-relaxed mb-6">
@@ -57,12 +58,12 @@ const Footer = () => {
           <div>
             <h2 className="text-sm font-bold uppercase tracking-widest mb-6">Explore</h2>
             <ul className="space-y-4 text-gray-400 text-sm">
-              <li><Link to="/destinations" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Destinations</Link></li>
-              <li><Link to="/stays" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Stays</Link></li>
-              <li><Link to="/packages" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Packages</Link></li>
-              <li><Link to="/experiences" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Experiences</Link></li>
-              <li><Link to="/vehicles" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Bikes &amp; Vehicles</Link></li>
-              <li><Link to="/gallery" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Gallery</Link></li>
+              {has.destinations && <li><Link to="/destinations" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Destinations</Link></li>}
+              {has.stays && <li><Link to="/stays" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Stays</Link></li>}
+              {has.packages && <li><Link to="/packages" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Packages</Link></li>}
+              {has.experiences && <li><Link to="/experiences" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Experiences</Link></li>}
+              {has.vehicles && <li><Link to="/vehicles" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Bikes &amp; Vehicles</Link></li>}
+              {has.gallery && <li><Link to="/gallery" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Gallery</Link></li>}
             </ul>
           </div>
 
@@ -80,7 +81,7 @@ const Footer = () => {
 
           <div>
             <h2 className="text-sm font-bold uppercase tracking-widest mb-6">Newsletter</h2>
-            <p className="text-gray-400 text-sm mb-4">Subscribe to receive travel inspiration and exclusive offers.</p>
+            <p className="text-gray-400 text-sm mb-4">Munnar tips and offers, at most once a month.</p>
             {status === 'done' ? (
               <p className="text-sm text-gold" role="status">Thank you for subscribing!</p>
             ) : (

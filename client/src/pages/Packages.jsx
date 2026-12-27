@@ -52,7 +52,7 @@ const Packages = () => {
         imageKey="packages_hero_bg"
         fallback="https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?ixlib=rb-4.0.3&auto=format&fit=crop&w=2021&q=80"
         title={<>Curated <span className="text-gold">Journeys</span></>}
-        subtitle="Experience the world's most breathtaking destinations with our meticulously crafted travel packages."
+        subtitle="Ready-made Munnar trips with stay, transport and sightseeing. See the full price before you request."
       />
 
       {/* Packages Grid */}
@@ -123,8 +123,12 @@ const Packages = () => {
         {!error && list.length === 0 && (
           <div className="text-center py-20">
             <svg className="w-16 h-16 text-gray-300 mx-auto mb-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1" d="M20 12H4M12 20V4" /></svg>
-            <h2 className="text-2xl text-gray-900 font-medium mb-3">No Packages Found</h2>
-            <p className="text-gray-500">We are currently curating new journeys. Check back soon.</p>
+            <h2 className="text-2xl text-gray-900 font-medium mb-3">Packages coming soon</h2>
+            <p className="text-gray-500 mb-6">We are putting together new curated journeys. In the meantime, you can build your own trip.</p>
+            <div className="flex flex-wrap justify-center gap-4">
+              <Link to="/customize" className="btn-primary">Plan My Trip</Link>
+              <Link to="/stays" className="btn-secondary">Browse Stays</Link>
+            </div>
           </div>
         )}
       </div>

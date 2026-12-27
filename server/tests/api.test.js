@@ -257,6 +257,24 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
   const adminToken = (await call('POST', '/auth/login', { email: 'owner@test.invalid', password: 'owner-password-123' })).data.token;
 
   console.log('\nCatalog');
+  await test('catalog-counts returns active item counts per section', async () => {
+    const r = await call('GET', '/user/catalog-counts');
+    assert.equal(r.status, 200);
+    assert.ok(typeof r.data.stays === 'object', 'stays should be an object');
+    assert.ok(typeof r.data.stays.basic === 'number', 'stays.basic should be a number');
+    assert.ok(typeof r.data.stays.premium === 'number');
+    assert.ok(typeof r.data.stays.luxury === 'number');
+    assert.ok(typeof r.data.experiences === 'number');
+    assert.ok(typeof r.data.vehicles === 'number');
+    assert.ok(typeof r.data.packages === 'number');
+    assert.ok(typeof r.data.destinations === 'number');
+    assert.ok(typeof r.data.gallery === 'number');
+    // Matches what was seeded: 2 budget stays, 2 experiences, 1 destination
+    assert.equal(r.data.stays.basic, 2);
+    assert.equal(r.data.stays.premium, 0);
+    assert.equal(r.data.experiences, 2);
+    assert.equal(r.data.destinations, 1);
+  });
   await test('stays are grouped by price (Budget under ₹3,000, Comfort to ₹6,999, Luxury from ₹7,000)', async () => {
     const r = await call('GET', '/user/stay-categories');
     assert.deepEqual(r.data.map((c) => [c.category, c.count, c.minPrice]), [['basic', 2, 1200], ['premium', 0, null], ['luxury', 0, null]]);
@@ -1900,6 +1918,68 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
       await Stay.deleteMany({ _id: { $in: extra.map((s) => s._id) } });
     }
   }
+
+  console.log('\nMeta preview (social link previews)');
+  await test('meta-preview: bot gets HTML with OG tags; human gets redirect', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const botFetch = (path) => fetch(`${baseUrl}/api/meta-preview?url=${encodeURIComponent(path)}`, {
+      headers: { 'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' },
+      redirect: 'manual'
+    });
+    const humanFetch = (path) => fetch(`${baseUrl}/api/meta-preview?url=${encodeURIComponent(path)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0)' },
+      redirect: 'manual'
+    });
+    // Human should be redirected (3xx), not served HTML.
+    const human = await humanFetch('/stays/does-not-matter');
+    assert.ok(human.status >= 300 && human.status < 400, 'human should get a redirect');
+    // Bot gets meta HTML.
+    const r = await botFetch('/stays/unknown-id');
+    const html = await r.text();
+    assert.equal(r.status, 200);
+    assert.ok(html.includes('og:title'), 'should have og:title');
+    // Stay preview with a known stay.
+    const preview = await botFetch(`/stays/${stay._id}`);
+    const previewHtml = await preview.text();
+    assert.equal(preview.status, 200);
+    assert.ok(previewHtml.includes('Tea Valley Homestay'), 'should include the stay name');
+    assert.ok(previewHtml.includes('travollet.in'), 'og:url should point back to travollet.in');
+    // Category page.
+    const cat = await botFetch('/category/basic');
+    const catHtml = await cat.text();
+    assert.equal(cat.status, 200);
+    assert.ok(catHtml.includes('Budget'), 'category preview should include Budget');
+  });
+
+  console.log('\nSitemap');
+  await test('sitemap returns XML with static and dynamic URLs', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const res = await fetch(`${baseUrl}/api/sitemap`);
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('content-type')?.includes('xml'), 'content-type should be XML');
+    const xml = await res.text();
+    assert.ok(xml.includes('<urlset'), 'should be a sitemap urlset');
+    assert.ok(xml.includes('travollet.in/stays<'), 'should include /stays (always present)');
+    assert.ok(xml.includes('travollet.in/faq<'), 'should include /faq');
+    assert.ok(xml.includes('travollet.in/cancellation-policy<'), 'should include /cancellation-policy');
+    assert.ok(xml.includes(`travollet.in/stays/${stay._id}<`), 'should include the test stay');
+  });
+  await test('sitemap: /faq and /cancellation-policy always present; sections present when items exist', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const xml = await (await fetch(`${baseUrl}/api/sitemap`)).text();
+    // Always-present pages regardless of catalog state.
+    assert.ok(xml.includes('travollet.in/faq<'), '/faq always present');
+    assert.ok(xml.includes('travollet.in/cancellation-policy<'), '/cancellation-policy always present');
+    // Dynamic section pages: destination, experience and vehicle were created before tests.
+    assert.ok(xml.includes('travollet.in/destinations<'), '/destinations present — destination exists');
+    assert.ok(xml.includes('travollet.in/experiences<'), '/experiences present — activity exists');
+    assert.ok(xml.includes('travollet.in/vehicles<'), '/vehicles present — vehicle exists');
+    // Individual dynamic URLs from initial test data.
+    assert.ok(xml.includes(`travollet.in/destinations/${dest._id}<`), 'initial destination in sitemap');
+    assert.ok(xml.includes(`travollet.in/activity/${jeep._id}<`), 'initial experience in sitemap');
+    // /category/basic must be present — both initial stays have pricePerNight < 3000.
+    assert.ok(xml.includes('travollet.in/category/basic<'), '/category/basic present for basic-priced stays');
+  });
 
   console.log('\nErrors');
   await test('bad JSON → 400, unknown API route → 404 JSON', async () => {

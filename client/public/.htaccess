@@ -8,6 +8,17 @@ RewriteEngine On
 RewriteCond %{HTTP_HOST} ^www\.travollet\.in$ [NC]
 RewriteRule ^(.*)$ https://travollet.in/$1 [R=301,L]
 
+# Sitemap is served by the API server so it reflects live database content.
+RewriteRule ^sitemap\.xml$ https://api.travollet.in/api/sitemap [R=302,L]
+
+# Social-media preview bots get a server-rendered meta HTML page so that
+# WhatsApp, Facebook, Instagram and similar services show the right title,
+# description and photo when a Travollet link is shared.
+# Humans always get the normal React app.
+RewriteCond %{HTTP_USER_AGENT} "facebookexternalhit|Facebot|WhatsApp|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot|Pinterest|Applebot" [NC]
+RewriteCond %{REQUEST_URI} ^/(stays|destinations|activity|packages|transport|category|experiences|vehicles|gallery)(/.*)?$ [NC]
+RewriteRule ^(.*)$ https://api.travollet.in/api/meta-preview?url=/$1 [R=302,L]
+
 # Send every address that is not a real file or folder to the React app,
 # so links like /login, /packages/... and page refreshes work.
 RewriteCond %{REQUEST_FILENAME} !-f
@@ -28,5 +39,5 @@ RewriteRule ^ /index.html [L]
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set X-Frame-Options "SAMEORIGIN"
   Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
-  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' https://res.cloudinary.com; connect-src 'self' https:; frame-src https://accounts.google.com/; object-src 'none'; base-uri 'self'; form-action 'self'"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://connect.facebook.net https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https: https://www.facebook.com; media-src 'self' https://res.cloudinary.com; connect-src 'self' https: https://www.facebook.com https://www.google-analytics.com https://analytics.google.com; frame-src https://accounts.google.com/ https://www.facebook.com; object-src 'none'; base-uri 'self'; form-action 'self'"
 </IfModule>

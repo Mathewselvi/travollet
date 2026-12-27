@@ -70,6 +70,8 @@ export const userAPI = {
   calculatePrice: (data) => api.post('/user/calculate-price', data),
   // "Find my stay": { budget, guests, checkIn?, checkOut?, wants: [...] } → the best three with a reason each.
   findMyStay: (data) => api.post('/user/find-my-stay', data),
+  // Active-item counts for every section — used to hide empty section links.
+  getCatalogCounts: () => api.get('/user/catalog-counts'),
 };
 
 export const tourPackageAPI = {

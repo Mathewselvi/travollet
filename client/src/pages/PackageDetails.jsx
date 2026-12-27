@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useSettings, useTrip } from '../context/hooks';
 import PageLoader from '../components/ui/PageLoader';
@@ -7,6 +8,8 @@ import { knownDates } from '../utils/guestDates';
 import { firstImage, handleImageError, optimizedImage } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
+import { trackViewContent } from '../utils/analytics';
 
 const GROUP_LABELS = { couple: 'Couples', family: 'Families', friends: 'Friends', solo: 'Solo travellers' };
 
@@ -22,7 +25,30 @@ const PackageDetails = () => {
   const { settings } = useSettings();
   const { trip } = useTrip();
   const { data: pkg, loading, error } = useAsync(id, loadPackage);
-  usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155));
+  usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155), pkg?.images?.[0] || null);
+  useJsonLd(pkg ? {
+    '@context': 'https://schema.org',
+    '@type': 'TouristTrip',
+    name: pkg.title,
+    description: pkg.description,
+    image: pkg.image ? [optimizedImage(pkg.image, 1200)] : undefined,
+    url: `${SITE_URL}/packages/${pkg._id}`,
+    offers: { '@type': 'Offer', price: pkg.price, priceCurrency: 'INR', availability: 'https://schema.org/InStock' },
+    touristType: pkg.suitableFor?.length ? pkg.suitableFor.map((g) => GROUP_LABELS[g] || g).join(', ') : 'All travellers'
+  } : null);
+  useJsonLd(pkg ? {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      { '@type': 'ListItem', position: 2, name: 'Packages', item: `${SITE_URL}/packages` },
+      { '@type': 'ListItem', position: 3, name: pkg.title, item: `${SITE_URL}/packages/${pkg._id}` }
+    ]
+  } : null);
+
+  useEffect(() => {
+    if (pkg) trackViewContent({ id: pkg._id, name: pkg.title, category: 'package', price: pkg.price });
+  }, [pkg?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) return <PageLoader />;
 

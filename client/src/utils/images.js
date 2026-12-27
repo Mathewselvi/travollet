@@ -22,6 +22,34 @@ export const optimizedImage = (url, width = 1200) => {
   return url;
 };
 
+// Builds a srcset string for Cloudinary and Unsplash URLs so browsers pick the right size.
+// Returns '' for other URLs (use as `srcSet={srcSetFor(...) || undefined}` to omit the attr).
+export const srcSetFor = (url, widths = [400, 800, 1200]) => {
+  if (!url || typeof url !== 'string') return '';
+  if (url.includes('res.cloudinary.com') && url.includes('/upload/') && !/\/upload\/[^/]*(w_|f_auto)/.test(url)) {
+    return widths.map((w) => `${url.replace('/upload/', `/upload/f_auto,q_auto,c_limit,w_${w}/`)} ${w}w`).join(', ');
+  }
+  if (url.includes('images.unsplash.com')) {
+    try {
+      return widths.map((w) => {
+        const parsed = new URL(url);
+        parsed.searchParams.set('w', String(w));
+        parsed.searchParams.set('auto', 'format');
+        parsed.searchParams.set('q', '75');
+        return `${parsed.toString()} ${w}w`;
+      }).join(', ');
+    } catch {
+      return '';
+    }
+  }
+  return '';
+};
+
+// Gets a photo ready before it is shown (the next one of a slide show).
+export const preloadImage = (src) => {
+  if (src) new Image().src = src;
+};
+
 export const firstImage = (item, width) => optimizedImage(item?.images?.find((src) => src && src.trim()) || item?.image, width);
 
 // onError handler for <img>: swap to the placeholder once.

@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Images } from 'lucide-react';
 import { hideBrokenImage, optimizedImage } from '../../utils/images';
+import useAutoSlide from '../../utils/useAutoSlide';
 
-const SECONDS = 5;
 const SWIPE = 45;
 const WIDTHS = [900, 1400, 2000];
 
-// The photos of a stay or experience as slides behind the top of its page. They move on by themselves once
-// through (until the guest takes over), follow a finger on phones, and open full screen on a tap.
+// The photos of a stay or experience as slides behind the top of its page. They move on by themselves,
+// round and round, follow a finger on phones, and open full screen on a tap.
 // `children` are the small buttons at the bottom.
 const PhotoSlides = ({ photos, title, paused, onOpen, children }) => {
   const count = photos.length;
@@ -17,30 +17,19 @@ const PhotoSlides = ({ photos, title, paused, onOpen, children }) => {
   // `from` is the slide that just left: it and the current one glide, the rest wait out of sight.
   const [view, setView] = useState({ index: 0, from: -1 });
   const [drag, setDrag] = useState(0);
-  const [auto, setAuto] = useState(true);
+  const rootRef = useRef(null);
   const touch = useRef(null);
   const swiped = useRef(false);
 
   const step = (by) => setView(({ index }) => ({ index: (index + by + size) % size, from: index }));
+  const { hold } = useAutoSlide(rootRef, () => step(1), count > 1 && !paused);
   const go = (by) => {
-    setAuto(false);
+    hold();
     step(by);
   };
 
-  useEffect(() => {
-    if (count < 2 || !auto || paused || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) setView(({ index }) => ({ index: (index + 1) % size, from: index }));
-    }, SECONDS * 1000);
-    // Once through all the photos is enough: nothing keeps moving while the guest reads.
-    const stop = window.setTimeout(() => setAuto(false), count * SECONDS * 1000 + 500);
-    return () => {
-      window.clearInterval(timer);
-      window.clearTimeout(stop);
-    };
-  }, [auto, count, paused, size]);
-
   const touchStart = (event) => {
+    hold();
     swiped.current = false;
     touch.current = count > 1 && event.touches.length === 1 ? { x: event.touches[0].clientX, y: event.touches[0].clientY, dx: 0, sideways: false } : null;
   };
@@ -51,7 +40,7 @@ const PhotoSlides = ({ photos, title, paused, onOpen, children }) => {
     if (!start.sideways && Math.abs(start.dx) > 8) start.sideways = Math.abs(start.dx) > Math.abs(event.touches[0].clientY - start.y);
     if (!start.sideways) return;
     swiped.current = true;
-    setAuto(false);
+    hold();
     setDrag(start.dx);
   };
   const touchEnd = () => {
@@ -71,7 +60,7 @@ const PhotoSlides = ({ photos, title, paused, onOpen, children }) => {
   const arrow = 'hidden h-10 w-10 items-center justify-center rounded-full bg-white/95 text-black shadow-sm transition-colors hover:bg-white lg:flex';
 
   return (
-    <div role="region" aria-roledescription="carousel" aria-label={`Photos of ${title}`} className="absolute inset-0 overflow-hidden bg-[#10241a]">
+    <div ref={rootRef} role="region" aria-roledescription="carousel" aria-label={`Photos of ${title}`} className="absolute inset-0 overflow-hidden bg-[#10241a]">
       <div
         className="absolute inset-0 cursor-pointer touch-pan-y"
         onClick={open}

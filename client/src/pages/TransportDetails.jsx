@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CalendarDays } from 'lucide-react';
 import { useSettings, useTrip } from '../context/hooks';
@@ -24,6 +24,7 @@ import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
+import { trackViewContent } from '../utils/analytics';
 
 const loadVehicle = (id) => userAPI.getTransportationDetails(id).then((r) => r.data);
 // The vehicle with how many are free for the dates.
@@ -42,7 +43,11 @@ const VehiclePage = ({ id }) => {
   const [gallery, setGallery] = useState(null);
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
-  usePageMeta(vehicle?.name || 'Bikes & vehicles', vehicle?.description?.slice(0, 155));
+  usePageMeta(vehicle?.name || 'Bikes & vehicles', vehicle?.description?.slice(0, 155), vehicle?.images?.[0] || null);
+
+  useEffect(() => {
+    if (vehicle) trackViewContent({ id: vehicle._id, name: vehicle.name, category: 'vehicle', price: vehicle.pricePerDay });
+  }, [vehicle?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 2));
   const datesReady = Boolean(usableDates(dates));
