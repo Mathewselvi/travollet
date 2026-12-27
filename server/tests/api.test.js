@@ -257,6 +257,24 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
   const adminToken = (await call('POST', '/auth/login', { email: 'owner@test.invalid', password: 'owner-password-123' })).data.token;
 
   console.log('\nCatalog');
+  await test('catalog-counts returns active item counts per section', async () => {
+    const r = await call('GET', '/user/catalog-counts');
+    assert.equal(r.status, 200);
+    assert.ok(typeof r.data.stays === 'object', 'stays should be an object');
+    assert.ok(typeof r.data.stays.basic === 'number', 'stays.basic should be a number');
+    assert.ok(typeof r.data.stays.premium === 'number');
+    assert.ok(typeof r.data.stays.luxury === 'number');
+    assert.ok(typeof r.data.experiences === 'number');
+    assert.ok(typeof r.data.vehicles === 'number');
+    assert.ok(typeof r.data.packages === 'number');
+    assert.ok(typeof r.data.destinations === 'number');
+    assert.ok(typeof r.data.gallery === 'number');
+    // Matches what was seeded: 2 budget stays, 2 experiences, 1 destination
+    assert.equal(r.data.stays.basic, 2);
+    assert.equal(r.data.stays.premium, 0);
+    assert.equal(r.data.experiences, 2);
+    assert.equal(r.data.destinations, 1);
+  });
   await test('stays are grouped by price (Budget under ₹3,000, Comfort to ₹6,999, Luxury from ₹7,000)', async () => {
     const r = await call('GET', '/user/stay-categories');
     assert.deepEqual(r.data.map((c) => [c.category, c.count, c.minPrice]), [['basic', 2, 1200], ['premium', 0, null], ['luxury', 0, null]]);

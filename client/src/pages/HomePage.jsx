@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { BedDouble, CarFront, ChevronRight, Map as MapIcon, MapPin, Motorbike, Pause, Play, Sparkles } from 'lucide-react';
 import FindStayForm from '../components/findStay/FindStayForm';
 import useFindStay from '../components/findStay/useFindStay';
 import StoryPhoto from '../components/common/StoryPhoto';
-import { useContent } from '../context/hooks';
+import { useCatalog, useContent } from '../context/hooks';
 import { hideBrokenImage, optimizedImage } from '../utils/images';
 import useHeroVideo from '../utils/useHeroVideo';
 import useMovingRow from '../utils/useMovingRow';
@@ -143,10 +143,21 @@ const StyleCard = ({ category, image, index, copy }) => (
   </Link>
 );
 
+// Map each service card's route to the has-key that guards it; Stays has no guard.
+const SERVICE_HAS = { '/experiences': 'experiences', '/packages': 'packages', '/vehicles': 'vehicles' };
+// Map each budget category id to its has-key.
+const CATEGORY_HAS = { basic: 'stayBasic', premium: 'stayPremium', luxury: 'stayLuxury' };
+
 const HomePage = () => {
   usePageMeta('');
   const { content } = useContent();
+  const { has } = useCatalog();
   const hero = useHeroVideo(content.home_hero_video);
+
+  // Only show service cards that have items; stays always show.
+  const visibleServices = useMemo(() => SERVICES.filter((s) => !SERVICE_HAS[s.to] || has[SERVICE_HAS[s.to]]), [has]);
+  // Only show budget style cards for groups that have stays.
+  const visibleCategories = useMemo(() => CATEGORIES.filter((c) => has[CATEGORY_HAS[c.id]]), [has]);
 
   // "Find my stay" in the banner: searching opens the Stays page with the AI's picks first.
   const finder = useFindStay();
@@ -258,13 +269,13 @@ const HomePage = () => {
             </h2>
           </div>
           <div ref={serviceRow} className="service-row moving-row reveal-on-scroll -mx-5 mt-6 overflow-hidden md:-mx-10 lg:mx-0 lg:mt-7 lg:overflow-visible">
-            <div ref={serviceTrack} className="service-track moving-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:grid-cols-4 lg:gap-4">
-              {[...SERVICES, ...SERVICES].map((service, index) => (
+            <div ref={serviceTrack} className={`service-track moving-track ml-5 flex w-max md:ml-10 lg:ml-0 lg:grid lg:w-auto lg:gap-4 ${visibleServices.length <= 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}>
+              {[...visibleServices, ...visibleServices].map((service, index) => (
                 <ServiceCard
                   key={`${service.key}-${index}`}
                   service={service}
                   image={content[service.key] || unsplash(service.photo)}
-                  copy={index >= SERVICES.length}
+                  copy={index >= visibleServices.length}
                 />
               ))}
             </div>
@@ -272,36 +283,37 @@ const HomePage = () => {
         </div>
       </section>
 
+      {visibleCategories.length > 0 && (
       <section id="journey-style" className="py-24 bg-white">
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex justify-between items-end mb-16 reveal-on-scroll">
             <div>
               <h2 className="text-3xl md:text-4xl font-bold text-black mb-2 uppercase tracking-wide">Your Journey Style</h2>
-              <p className="text-gray-500 font-light text-lg">Choose the perfect way to explore the world.</p>
+              <p className="text-gray-500 font-light text-lg">Choose the right stay for your Munnar trip.</p>
             </div>
             <div className="hidden md:flex">
-              <Link to="/packages" className="btn-unified items-center">
+              <Link to="/stays" className="btn-unified items-center">
                 View All <span className="ml-2">&rarr;</span>
               </Link>
             </div>
           </div>
 
           <div ref={styleRow} className="style-row moving-row -mx-6 overflow-hidden pb-8 hide-scrollbar motion-reduce:snap-x motion-reduce:snap-mandatory md:mx-0 md:overflow-x-auto md:pb-0">
-            <div ref={styleTrack} className="style-track moving-track ml-6 flex w-max md:ml-0 md:grid md:w-auto md:grid-cols-3 md:gap-10">
-              {[...CATEGORIES, ...CATEGORIES].map((category, index) => (
+            <div ref={styleTrack} className={`style-track moving-track ml-6 flex w-max md:ml-0 md:grid md:w-auto md:gap-10 ${visibleCategories.length === 1 ? 'md:grid-cols-1' : visibleCategories.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+              {[...visibleCategories, ...visibleCategories].map((category, index) => (
                 <StyleCard
                   key={`${category.id}-${index}`}
                   category={category}
                   image={content[category.image] || category.fallback}
                   index={index}
-                  copy={index >= CATEGORIES.length}
+                  copy={index >= visibleCategories.length}
                 />
               ))}
             </div>
           </div>
 
           <div className="mt-12 text-center md:hidden reveal-on-scroll">
-            <Link to="/packages" className="btn-unified">
+            <Link to="/stays" className="btn-unified">
               View All <span className="ml-2">&rarr;</span>
             </Link>
           </div>
@@ -309,6 +321,7 @@ const HomePage = () => {
           <CustomizeCTA className="mt-12 md:mt-16 reveal-on-scroll" />
         </div>
       </section>
+      )}
 
       {/* Text above the photo on phones and tablets, beside it on laptops. */}
       <section className="py-20 lg:py-32 bg-gray-50 overflow-hidden">

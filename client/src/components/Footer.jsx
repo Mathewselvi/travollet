@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useSettings } from '../context/hooks';
+import { useCatalog, useSettings } from '../context/hooks';
 import { publicAPI } from '../utils/api';
 import { formatPhone, telLink } from '../utils/contact';
 import { toast } from '../utils/toast';
@@ -8,6 +8,7 @@ import logo from '../assets/logo.png';
 
 const Footer = () => {
   const { settings } = useSettings();
+  const { has } = useCatalog();
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState('idle'); // idle | sending | done
   const phoneHref = telLink(settings.phone);
@@ -57,12 +58,12 @@ const Footer = () => {
           <div>
             <h2 className="text-sm font-bold uppercase tracking-widest mb-6">Explore</h2>
             <ul className="space-y-4 text-gray-400 text-sm">
-              <li><Link to="/destinations" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Destinations</Link></li>
-              <li><Link to="/stays" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Stays</Link></li>
-              <li><Link to="/packages" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Packages</Link></li>
-              <li><Link to="/experiences" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Experiences</Link></li>
-              <li><Link to="/vehicles" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Bikes &amp; Vehicles</Link></li>
-              <li><Link to="/gallery" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Gallery</Link></li>
+              {has.destinations && <li><Link to="/destinations" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Destinations</Link></li>}
+              {has.stays && <li><Link to="/stays" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Stays</Link></li>}
+              {has.packages && <li><Link to="/packages" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Packages</Link></li>}
+              {has.experiences && <li><Link to="/experiences" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Experiences</Link></li>}
+              {has.vehicles && <li><Link to="/vehicles" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Bikes &amp; Vehicles</Link></li>}
+              {has.gallery && <li><Link to="/gallery" className="inline-block min-w-11 py-2 -my-2 hover:text-white transition-colors">Gallery</Link></li>}
             </ul>
           </div>
 

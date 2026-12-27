@@ -4,6 +4,7 @@ import { AuthProvider } from './context/AuthContext';
 import { SettingsProvider } from './context/SettingsContext';
 import { ContentProvider } from './context/ContentContext';
 import { TripProvider } from './context/TripContext';
+import { CatalogProvider } from './context/CatalogContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -103,6 +104,7 @@ function App() {
     <AuthProvider>
       <SettingsProvider>
         <ContentProvider>
+          <CatalogProvider>
           <TripProvider>
             <BrowserRouter>
               <ScrollManager />
@@ -154,6 +156,7 @@ function App() {
               <ConfirmHost />
             </BrowserRouter>
           </TripProvider>
+          </CatalogProvider>
         </ContentProvider>
       </SettingsProvider>
     </AuthProvider>
