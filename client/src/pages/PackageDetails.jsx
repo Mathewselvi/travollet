@@ -22,7 +22,7 @@ const PackageDetails = () => {
   const { settings } = useSettings();
   const { trip } = useTrip();
   const { data: pkg, loading, error } = useAsync(id, loadPackage);
-  usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155));
+  usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155), pkg?.images?.[0] || null);
 
   if (loading) return <PageLoader />;
 

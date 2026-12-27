@@ -53,7 +53,7 @@ const ActivityPage = ({ id }) => {
   const [gallery, setGallery] = useState(null);
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
-  usePageMeta(activity?.name || 'Experience', activity?.description?.slice(0, 155));
+  usePageMeta(activity?.name || 'Experience', activity?.description?.slice(0, 155), activity?.images?.[0] || null);
 
   const hasPrivate = typeof activity?.privatePrice === 'number';
   const isPrivate = Boolean(activity?.privateOnly || (hasPrivate && privatePick));

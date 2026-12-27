@@ -57,7 +57,7 @@ const StayPage = ({ id }) => {
   const [gallery, setGallery] = useState(null);
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
-  usePageMeta(stay?.name || 'Stay', stay?.description?.slice(0, 155));
+  usePageMeta(stay?.name || 'Stay', stay?.description?.slice(0, 155), stay?.images?.[0] || null);
 
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 1));
   const nights = nightsBetween(dates.checkIn, dates.checkOut);

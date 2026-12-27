@@ -42,7 +42,7 @@ const VehiclePage = ({ id }) => {
   const [gallery, setGallery] = useState(null);
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
-  usePageMeta(vehicle?.name || 'Bikes & vehicles', vehicle?.description?.slice(0, 155));
+  usePageMeta(vehicle?.name || 'Bikes & vehicles', vehicle?.description?.slice(0, 155), vehicle?.images?.[0] || null);
 
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 2));
   const datesReady = Boolean(usableDates(dates));
