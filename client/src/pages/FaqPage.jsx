@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import PageHero from '../components/ui/PageHero';
-import { useSettings } from '../context/hooks';
+import { useCatalog, useSettings } from '../context/hooks';
 import usePageMeta from '../utils/usePageMeta';
 import useJsonLd from '../utils/useJsonLd';
 
@@ -10,12 +10,13 @@ const inline = 'font-medium text-black underline underline-offset-2 hover:text-g
 
 // How booking works, in the same words as the booking forms, the policies and the About page.
 // The confirmation time comes from Admin → Settings, like everywhere else on the site.
-const questions = (accountHours, guestHours) => [
+const questions = (accountHours, guestHours, hasPackages) => [
   {
     q: 'How do I book a trip?',
     a: (
       <>
-        Choose a <Link to="/packages" className={inline}>package</Link>, build your own trip on the{' '}
+        {hasPackages && <>Choose a <Link to="/packages" className={inline}>package</Link>, build your own trip on the{' '}</>}
+        {!hasPackages && <>Build your own trip on the{' '}</>}
         <Link to="/customize" className={inline}>trip planner</Link>, or ask for a single stay, experience or vehicle.
         Send the request with your name and phone number. We check with the stay and the drivers, then confirm with you by phone or WhatsApp.
       </>
@@ -87,6 +88,7 @@ const plainQuestions = (accountHours, guestHours) => [
 const FaqPage = () => {
   usePageMeta('FAQ', 'How booking with Travollet works: requests, paying, pickups, prices, changes and cancellations.');
   const { settings } = useSettings();
+  const { has } = useCatalog();
   const accountHours = settings.requestHoldHours || 48;
   const guestHours = Math.min(accountHours, 24);
   useJsonLd(useMemo(() => ({
@@ -110,7 +112,7 @@ const FaqPage = () => {
 
       <div className="max-w-3xl mx-auto px-6 -mt-20 relative z-10">
         <div className="bg-white rounded-2xl shadow-xl border border-gray-100 divide-y divide-gray-100">
-          {questions(accountHours, guestHours).map(({ q, a }) => (
+          {questions(accountHours, guestHours, has.packages).map(({ q, a }) => (
             <details key={q} className="group px-6 md:px-8">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-left text-lg font-semibold text-black [&::-webkit-details-marker]:hidden">
                 {q}

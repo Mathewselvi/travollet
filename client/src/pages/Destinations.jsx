@@ -5,6 +5,7 @@ import { userAPI } from '../utils/api';
 import { handleImageError, optimizedImage, srcSetFor } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { useCatalog } from '../context/hooks';
 import CustomizeCTA from '../components/CustomizeCTA';
 
 const loadDestinations = () => userAPI.getDestinations().then((r) => r.data);
@@ -16,6 +17,7 @@ const PinIcon = ({ className = 'w-5 h-5', strokeWidth = 2 }) => (
 const Destinations = () => {
   usePageMeta('Places to visit in Munnar', 'Viewpoints, tea estates, waterfalls and quiet villages in and around Munnar.');
   const { data: destinations, loading, error } = useAsync('all', loadDestinations);
+  const { has } = useCatalog();
 
   if (loading && !destinations) {
     return (
@@ -99,7 +101,12 @@ const Destinations = () => {
           <div className="text-center py-20">
             <PinIcon className="w-16 h-16 text-gray-300 mx-auto mb-6" strokeWidth={1} />
             <h2 className="text-2xl text-gray-900 font-medium mb-3">No Destinations Found</h2>
-            <p className="text-gray-500">New places are being added. Meanwhile, see our <Link to="/packages" className="underline hover:text-black">packages</Link>.</p>
+            <p className="text-gray-500">
+              New places are being added.{' '}
+              {has.packages
+                ? <>Meanwhile, see our <Link to="/packages" className="underline hover:text-black">packages</Link>.</>
+                : <>Meanwhile, browse our <Link to="/stays" className="underline hover:text-black">stays</Link> or <Link to="/experiences" className="underline hover:text-black">experiences</Link>.</>}
+            </p>
           </div>
         )}
       </div>
