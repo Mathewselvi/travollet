@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CalendarDays } from 'lucide-react';
 import { useSettings, useTrip } from '../context/hooks';
@@ -29,6 +29,7 @@ import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
+import { trackViewContent } from '../utils/analytics';
 
 const loadStay = (id) => userAPI.getStayDetails(id).then((r) => r.data);
 const loadRooms = ([id, checkIn, checkOut, guests]) => userAPI.getStayRooms(id, { checkIn, checkOut, guests }).then((r) => r.data);
@@ -58,6 +59,10 @@ const StayPage = ({ id }) => {
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
   usePageMeta(stay?.name || 'Stay', stay?.description?.slice(0, 155), stay?.images?.[0] || null);
+
+  useEffect(() => {
+    if (stay) trackViewContent({ id: stay._id, name: stay.name, category: stay.category, price: stay.pricePerNight });
+  }, [stay?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const guests = Math.max(1, Math.min(MAX_GUESTS, Number(dates.guests) || 1));
   const nights = nightsBetween(dates.checkIn, dates.checkOut);

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CalendarDays } from 'lucide-react';
 import { useSettings, useTrip } from '../context/hooks';
@@ -29,6 +29,7 @@ import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
+import { trackViewContent } from '../utils/analytics';
 
 const loadActivity = (id) => userAPI.getSightseeingDetails(id).then((r) => r.data);
 const loadQuote = (body) => userAPI.calculatePrice(body).then((r) => r.data);
@@ -54,6 +55,10 @@ const ActivityPage = ({ id }) => {
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
   usePageMeta(activity?.name || 'Experience', activity?.description?.slice(0, 155), activity?.images?.[0] || null);
+
+  useEffect(() => {
+    if (activity) trackViewContent({ id: activity._id, name: activity.name, category: 'experience', price: activity.pricePerPerson });
+  }, [activity?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasPrivate = typeof activity?.privatePrice === 'number';
   const isPrivate = Boolean(activity?.privateOnly || (hasPrivate && privatePick));

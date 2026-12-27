@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import Lenis from 'lenis';
 import { scrollToTop, setSmoothScroller } from '../utils/scroll';
+import { trackPageView } from '../utils/analytics';
 
 const matches = (query) => Boolean(window.matchMedia?.(query).matches);
 
@@ -33,6 +34,7 @@ const ScrollManager = () => {
 
   useEffect(() => {
     scrollToTop();
+    trackPageView(pathname);
   }, [pathname]);
 
   return null;

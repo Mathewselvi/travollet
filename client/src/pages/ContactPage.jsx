@@ -7,6 +7,7 @@ import { toast } from '../utils/toast';
 import { formatPhone, isValidPhone, PHONE_HINT, telLink, whatsappLink } from '../utils/contact';
 import { todayInput } from '../utils/format';
 import usePageMeta from '../utils/usePageMeta';
+import { trackContact, trackLead } from '../utils/analytics';
 
 const EMPTY = { name: '', phone: '', email: '', travelDate: '', guests: '', message: '' };
 
@@ -26,7 +27,7 @@ const PIN = ['M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8
 const CARD = 'flex items-center gap-5 bg-white rounded-2xl p-6 border border-gray-100 shadow-sm transition-all duration-500';
 
 // One way to reach us: a black circle with a gold icon, a small label and the detail.
-const ContactCard = ({ href, external, icon, label, children }) => {
+const ContactCard = ({ href, external, icon, label, children, onClick }) => {
   const body = (
     <>
       <span className="shrink-0 w-12 h-12 rounded-full bg-black text-gold grid place-items-center">{icon}</span>
@@ -40,6 +41,7 @@ const ContactCard = ({ href, external, icon, label, children }) => {
   return (
     <a
       href={href}
+      onClick={onClick}
       {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
       className={`${CARD} hover:border-gold/50 hover:shadow-2xl hover:shadow-gray-200/50`}
     >
@@ -68,6 +70,7 @@ const ContactPage = () => {
     setSending(true);
     try {
       await publicAPI.sendEnquiry({ ...form, guests: form.guests ? Number(form.guests) : undefined });
+      trackLead({ type: 'contact-form' });
       setSent(true);
       setForm(EMPTY);
     } catch (error) {
@@ -160,12 +163,12 @@ const ContactPage = () => {
 
         <aside className="lg:col-span-2 space-y-6" aria-label="Other ways to reach us">
           {waHref && (
-            <ContactCard href={waHref} external icon={<WhatsAppIcon className="w-5 h-5" />} label="Chat on WhatsApp">
+            <ContactCard href={waHref} external icon={<WhatsAppIcon className="w-5 h-5" />} label="Chat on WhatsApp" onClick={() => trackContact({ method: 'whatsapp' })}>
               {formatPhone(settings.whatsappNumber)}
             </ContactCard>
           )}
           {phoneHref && (
-            <ContactCard href={phoneHref} icon={<Icon d={PHONE} />} label="Call Us">
+            <ContactCard href={phoneHref} icon={<Icon d={PHONE} />} label="Call Us" onClick={() => trackContact({ method: 'phone' })}>
               {formatPhone(settings.phone)}
             </ContactCard>
           )}

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useSettings, useTrip } from '../context/hooks';
 import PageLoader from '../components/ui/PageLoader';
@@ -7,6 +8,7 @@ import { knownDates } from '../utils/guestDates';
 import { firstImage, handleImageError, optimizedImage } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
+import { trackViewContent } from '../utils/analytics';
 
 const GROUP_LABELS = { couple: 'Couples', family: 'Families', friends: 'Friends', solo: 'Solo travellers' };
 
@@ -23,6 +25,10 @@ const PackageDetails = () => {
   const { trip } = useTrip();
   const { data: pkg, loading, error } = useAsync(id, loadPackage);
   usePageMeta(pkg?.title || 'Tour package', pkg?.description?.slice(0, 155), pkg?.images?.[0] || null);
+
+  useEffect(() => {
+    if (pkg) trackViewContent({ id: pkg._id, name: pkg.title, category: 'package', price: pkg.price });
+  }, [pkg?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) return <PageLoader />;
 

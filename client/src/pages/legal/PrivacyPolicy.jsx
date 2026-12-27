@@ -20,8 +20,9 @@ const PrivacyPolicy = () => {
         <li><strong>Trip details:</strong> dates, number of travellers and rooms, the stays, vehicles and experiences you choose, special requests, and pickup or drop details such as flight or train numbers and times.</li>
         <li><strong>Messages:</strong> what you send us through the website, the contact form, email, phone or WhatsApp.</li>
         <li><strong>Newsletter:</strong> if you subscribe in the website footer, your email address.</li>
-        <li><strong>Stored on your device:</strong> your browser keeps your login and the trip you are building, so you stay signed in and don&apos;t lose your choices. We do not use advertising or tracking cookies.</li>
+        <li><strong>Stored on your device:</strong> your browser keeps your login and the trip you are building, so you stay signed in and don&apos;t lose your choices.</li>
         <li><strong>How you found us:</strong> if you arrive from a link (for example an Instagram post, one of our ads or a Google search), your browser remembers the name of that site and the campaign in the link for 30 days. When you send a booking request we note it, so we know which advertising works. We do not track you on other websites.</li>
+        <li><strong>Analytics and advertising cookies:</strong> this website uses Google Analytics 4 and Meta Pixel to measure how many people visit and which pages they read, and to show our ads to people who visited us on Facebook and Instagram. These tools place small cookies in your browser. No names, phone numbers or email addresses are shared with either service. You can opt out of Google Analytics by installing the <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noopener noreferrer" className="underline">Google Analytics opt-out add-on</a>, and opt out of Meta Pixel tracking in your <a href="https://www.facebook.com/settings/?tab=ads" target="_blank" rel="noopener noreferrer" className="underline">Facebook ad preferences</a>.</li>
       </ul>
       <p>We do not take online payments, so we never collect or store card or bank details on this website.</p>
 
