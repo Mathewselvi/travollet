@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 import { handleImageError, optimizedImage } from '../../utils/images';
+
+const isHosted = (url) => !url || url.startsWith('/') || url.includes('res.cloudinary.com') || url.includes('travollet.in');
 
 const HOLD = 220; // ms a finger rests on a photo before it lifts, so the page can still be scrolled by touch
 const EDGE = 120; // px from the top or bottom of the screen where the page scrolls by itself during a drag
@@ -208,6 +210,7 @@ const PhotoGrid = ({ images, onChange, sortable }) => {
                 </button>
               ) : photo}
               {cover && <span className="pointer-events-none absolute top-1 left-1 bg-black text-white text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded">Cover</span>}
+              {!isHosted(src) && <span className="pointer-events-none absolute top-1 right-1 bg-amber-500 text-white px-1.5 py-0.5 rounded flex items-center gap-1 text-[10px] font-bold" title="Hosted externally — upload it here so it stays reliably."><AlertTriangle size={10} aria-hidden="true" /> External</span>}
               {/* A narrow photo (on a phone) has a cross in place of the word Remove. */}
               <div className={`@container absolute inset-x-0 bottom-0 flex justify-between bg-black/60 text-white text-xs whitespace-nowrap ${held ? 'invisible' : ''}`}>
                 {canSort && index > 0 ? (
