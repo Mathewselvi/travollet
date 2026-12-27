@@ -8,6 +8,9 @@ RewriteEngine On
 RewriteCond %{HTTP_HOST} ^www\.travollet\.in$ [NC]
 RewriteRule ^(.*)$ https://travollet.in/$1 [R=301,L]
 
+# Sitemap is served by the API server so it reflects live database content.
+RewriteRule ^sitemap\.xml$ https://api.travollet.in/api/sitemap [R=302,L]
+
 # Social-media preview bots get a server-rendered meta HTML page so that
 # WhatsApp, Facebook, Instagram and similar services show the right title,
 # description and photo when a Travollet link is shared.

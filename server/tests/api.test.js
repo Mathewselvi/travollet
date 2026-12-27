@@ -1951,6 +1951,19 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.ok(catHtml.includes('Budget'), 'category preview should include Budget');
   });
 
+  console.log('\nSitemap');
+  await test('sitemap returns XML with static and dynamic URLs', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const res = await fetch(`${baseUrl}/api/sitemap`);
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('content-type')?.includes('xml'), 'content-type should be XML');
+    const xml = await res.text();
+    assert.ok(xml.includes('<urlset'), 'should be a sitemap urlset');
+    assert.ok(xml.includes('travollet.in/stays<'), 'should include the /stays listing page');
+    assert.ok(xml.includes('travollet.in/destinations<'), 'should include /destinations');
+    assert.ok(xml.includes(`travollet.in/stays/${stay._id}<`), 'should include the test stay');
+  });
+
   console.log('\nErrors');
   await test('bad JSON → 400, unknown API route → 404 JSON', async () => {
     assert.equal((await call('POST', '/auth/login', undefined, undefined, '{bad json')).status, 400);
