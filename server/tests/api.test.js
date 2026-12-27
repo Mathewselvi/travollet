@@ -1959,9 +1959,26 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.ok(res.headers.get('content-type')?.includes('xml'), 'content-type should be XML');
     const xml = await res.text();
     assert.ok(xml.includes('<urlset'), 'should be a sitemap urlset');
-    assert.ok(xml.includes('travollet.in/stays<'), 'should include the /stays listing page');
-    assert.ok(xml.includes('travollet.in/destinations<'), 'should include /destinations');
+    assert.ok(xml.includes('travollet.in/stays<'), 'should include /stays (always present)');
+    assert.ok(xml.includes('travollet.in/faq<'), 'should include /faq');
+    assert.ok(xml.includes('travollet.in/cancellation-policy<'), 'should include /cancellation-policy');
     assert.ok(xml.includes(`travollet.in/stays/${stay._id}<`), 'should include the test stay');
+  });
+  await test('sitemap: /faq and /cancellation-policy always present; sections present when items exist', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const xml = await (await fetch(`${baseUrl}/api/sitemap`)).text();
+    // Always-present pages regardless of catalog state.
+    assert.ok(xml.includes('travollet.in/faq<'), '/faq always present');
+    assert.ok(xml.includes('travollet.in/cancellation-policy<'), '/cancellation-policy always present');
+    // Dynamic section pages: destination, experience and vehicle were created before tests.
+    assert.ok(xml.includes('travollet.in/destinations<'), '/destinations present — destination exists');
+    assert.ok(xml.includes('travollet.in/experiences<'), '/experiences present — activity exists');
+    assert.ok(xml.includes('travollet.in/vehicles<'), '/vehicles present — vehicle exists');
+    // Individual dynamic URLs from initial test data.
+    assert.ok(xml.includes(`travollet.in/destinations/${dest._id}<`), 'initial destination in sitemap');
+    assert.ok(xml.includes(`travollet.in/activity/${jeep._id}<`), 'initial experience in sitemap');
+    // /category/basic must be present — both initial stays have pricePerNight < 3000.
+    assert.ok(xml.includes('travollet.in/category/basic<'), '/category/basic present for basic-priced stays');
   });
 
   console.log('\nErrors');
