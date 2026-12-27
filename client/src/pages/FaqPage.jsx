@@ -1,8 +1,10 @@
+import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import PageHero from '../components/ui/PageHero';
 import { useSettings } from '../context/hooks';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd from '../utils/useJsonLd';
 
 const inline = 'font-medium text-black underline underline-offset-2 hover:text-gold';
 
@@ -67,11 +69,35 @@ const questions = (accountHours, guestHours) => [
   }
 ];
 
+// Plain-text version of each answer for JSON-LD (no JSX, no markup).
+const plainQuestions = (accountHours, guestHours) => [
+  { q: 'How do I book a trip?', a: 'Choose a package, build your own trip on the trip planner, or ask for a single stay, experience or vehicle. Send the request with your name and phone number. We check with the stay and the drivers, then confirm with you by phone or WhatsApp.' },
+  { q: 'Do I pay online?', a: 'No. Nothing is charged on this website. When we confirm your booking we tell you the amount and how to pay us directly, for example by UPI, bank transfer or cash.' },
+  { q: 'How soon will you confirm?',
+    a: accountHours === guestHours
+      ? `Within ${accountHours} hours, by phone or WhatsApp. We keep your rooms for you while we check.`
+      : `Within ${accountHours} hours, by phone or WhatsApp (${guestHours} hours for requests sent without an account). We keep your rooms for you while we check.` },
+  { q: 'Do I need an account?', a: 'No. Your name and phone number are enough to send a request. With an account you can follow your requests in My Journeys, message us, cancel and print your voucher.' },
+  { q: 'Can I book only a stay, a jeep safari or a bike?', a: 'Yes. Search with your dates and choose Book Just One Thing, or open any stay, experience or vehicle and tap Request to Book.' },
+  { q: 'Do you pick up from the airport or railway station?', a: 'Yes. In the trip planner, switch on Airport Pickup & Drop, choose a vehicle and add your arrival or departure time. Add your flight or train number if you have it.' },
+  { q: 'How are prices shown?', a: 'Stays are priced per night, vehicles per day and experiences per person. Packages and the trip planner show the total for your group. Prices are in Indian rupees and are an estimate until we confirm.' },
+  { q: 'Can I change or cancel my booking?', a: 'You can cancel for free before we confirm. After that, our cancellation policy applies. With an account you can cancel from My Journeys until your check-in day; after that, please call or WhatsApp us.' }
+];
+
 const FaqPage = () => {
   usePageMeta('FAQ', 'How booking with Travollet works: requests, paying, pickups, prices, changes and cancellations.');
   const { settings } = useSettings();
   const accountHours = settings.requestHoldHours || 48;
   const guestHours = Math.min(accountHours, 24);
+  useJsonLd(useMemo(() => ({
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: plainQuestions(accountHours, guestHours).map(({ q, a }) => ({
+      '@type': 'Question',
+      name: q,
+      acceptedAnswer: { '@type': 'Answer', text: a }
+    }))
+  }), [accountHours, guestHours]));
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">

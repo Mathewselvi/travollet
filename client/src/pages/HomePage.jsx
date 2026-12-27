@@ -13,32 +13,6 @@ import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
 import { budgetRange } from '../utils/budgets';
 import CustomizeCTA from '../components/CustomizeCTA';
 
-const HOME_FAQ = {
-  '@context': 'https://schema.org',
-  '@type': 'FAQPage',
-  mainEntity: [
-    {
-      '@type': 'Question',
-      name: 'Do I pay online to book a stay through Travollet?',
-      acceptedAnswer: { '@type': 'Answer', text: 'No. We confirm availability and price with you first. Payment is made directly to our team after confirmation — never online.' }
-    },
-    {
-      '@type': 'Question',
-      name: 'How do I book a stay or experience in Munnar?',
-      acceptedAnswer: { '@type': 'Answer', text: 'Send a request on the website. Our team checks availability and calls or WhatsApps you to confirm within a few hours.' }
-    },
-    {
-      '@type': 'Question',
-      name: 'Can you arrange the whole Munnar trip — stays, driver and sightseeing?',
-      acceptedAnswer: { '@type': 'Answer', text: 'Yes. Use the trip planner to add a stay, vehicle and activities, then send us one request. We coordinate everything and confirm with one message.' }
-    },
-    {
-      '@type': 'Question',
-      name: 'What is the best time to visit Munnar?',
-      acceptedAnswer: { '@type': 'Answer', text: 'October to May is the clearest season. December and January are peak with cooler temperatures. June to September is the monsoon — fewer tourists, lush green hills and lower prices.' }
-    }
-  ]
-};
 
 const unsplash = (photo) => `https://images.unsplash.com/photo-${photo}?q=80&w=1200&auto=format&fit=crop`;
 
@@ -198,7 +172,6 @@ const HomePage = () => {
     currenciesAccepted: 'INR',
     priceRange: '₹₹-₹₹₹₹'
   }), [settings.businessName, settings.phone, settings.email]));
-  useJsonLd(HOME_FAQ);
   const hero = useHeroVideo(content.home_hero_video);
   const heroBgRaw = content.home_hero_bg || 'https://images.unsplash.com/photo-1580818135730-ebd11086660b?q=80&w=2314&auto=format&fit=crop';
   const heroBgSrcSet = srcSetFor(heroBgRaw, [600, 900, 1200, 1800]) || undefined;
