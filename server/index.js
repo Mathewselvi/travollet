@@ -112,6 +112,7 @@ app.use('/api/settings', require('./routes/settings'));
 app.use('/api/enquiries', require('./routes/enquiries'));
 app.use('/api/subscribers', require('./routes/subscribers'));
 app.use('/api/cron', require('./routes/cron'));
+app.use('/api/meta-preview', require('./routes/metaPreview'));
 
 app.use('/api', (req, res) => {
   res.status(404).json({ message: 'Not found' });

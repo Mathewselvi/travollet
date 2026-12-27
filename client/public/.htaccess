@@ -8,6 +8,14 @@ RewriteEngine On
 RewriteCond %{HTTP_HOST} ^www\.travollet\.in$ [NC]
 RewriteRule ^(.*)$ https://travollet.in/$1 [R=301,L]
 
+# Social-media preview bots get a server-rendered meta HTML page so that
+# WhatsApp, Facebook, Instagram and similar services show the right title,
+# description and photo when a Travollet link is shared.
+# Humans always get the normal React app.
+RewriteCond %{HTTP_USER_AGENT} "facebookexternalhit|Facebot|WhatsApp|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot|Pinterest|Applebot" [NC]
+RewriteCond %{REQUEST_URI} ^/(stays|destinations|activity|packages|transport|category|experiences|vehicles|gallery)(/.*)?$ [NC]
+RewriteRule ^(.*)$ https://api.travollet.in/api/meta-preview?url=/$1 [R=302,L]
+
 # Send every address that is not a real file or folder to the React app,
 # so links like /login, /packages/... and page refreshes work.
 RewriteCond %{REQUEST_FILENAME} !-f

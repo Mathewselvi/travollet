@@ -1919,6 +1919,38 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     }
   }
 
+  console.log('\nMeta preview (social link previews)');
+  await test('meta-preview: bot gets HTML with OG tags; human gets redirect', async () => {
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const botFetch = (path) => fetch(`${baseUrl}/api/meta-preview?url=${encodeURIComponent(path)}`, {
+      headers: { 'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' },
+      redirect: 'manual'
+    });
+    const humanFetch = (path) => fetch(`${baseUrl}/api/meta-preview?url=${encodeURIComponent(path)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0)' },
+      redirect: 'manual'
+    });
+    // Human should be redirected (3xx), not served HTML.
+    const human = await humanFetch('/stays/does-not-matter');
+    assert.ok(human.status >= 300 && human.status < 400, 'human should get a redirect');
+    // Bot gets meta HTML.
+    const r = await botFetch('/stays/unknown-id');
+    const html = await r.text();
+    assert.equal(r.status, 200);
+    assert.ok(html.includes('og:title'), 'should have og:title');
+    // Stay preview with a known stay.
+    const preview = await botFetch(`/stays/${stay._id}`);
+    const previewHtml = await preview.text();
+    assert.equal(preview.status, 200);
+    assert.ok(previewHtml.includes('Tea Valley Homestay'), 'should include the stay name');
+    assert.ok(previewHtml.includes('travollet.in'), 'og:url should point back to travollet.in');
+    // Category page.
+    const cat = await botFetch('/category/basic');
+    const catHtml = await cat.text();
+    assert.equal(cat.status, 200);
+    assert.ok(catHtml.includes('Budget'), 'category preview should include Budget');
+  });
+
   console.log('\nErrors');
   await test('bad JSON → 400, unknown API route → 404 JSON', async () => {
     assert.equal((await call('POST', '/auth/login', undefined, undefined, '{bad json')).status, 400);
