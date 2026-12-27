@@ -7,6 +7,7 @@ import { handleImageError, hideBrokenImage, optimizedImage, preloadImage, srcSet
 import useAsync from '../utils/useAsync';
 import useAutoSlide from '../utils/useAutoSlide';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
 
 const NO_PHOTOS = [];
 const loadDestination = (id) => userAPI.getDestination(id).then((r) => r.data);
@@ -29,6 +30,24 @@ const DestinationDetails = () => {
     if (following) preloadImage(optimizedImage(following, 1200));
   }, [following]);
   usePageMeta(place?.name || 'Destination', place?.description?.slice(0, 155), photos[0] || null);
+  useJsonLd(place ? {
+    '@context': 'https://schema.org',
+    '@type': 'TouristAttraction',
+    name: place.name,
+    description: place.description,
+    image: photos.slice(0, 3).map((u) => optimizedImage(u, 1200)),
+    url: `${SITE_URL}/destinations/${place._id}`,
+    address: { '@type': 'PostalAddress', addressLocality: place.location || 'Munnar', addressRegion: 'Kerala', addressCountry: 'IN' }
+  } : null);
+  useJsonLd(place ? {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      { '@type': 'ListItem', position: 2, name: 'Destinations', item: `${SITE_URL}/destinations` },
+      { '@type': 'ListItem', position: 3, name: place.name, item: `${SITE_URL}/destinations/${place._id}` }
+    ]
+  } : null);
 
   if (loading) return <DetailSkeleton />;
   if (error || !place) return <DetailNotFound title="Destination Not Found" backTo="/destinations" backLabel="All Destinations" />;

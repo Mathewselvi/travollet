@@ -29,7 +29,9 @@ import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
 import { trackViewContent } from '../utils/analytics';
+import { optimizedImage } from '../utils/images';
 
 const loadStay = (id) => userAPI.getStayDetails(id).then((r) => r.data);
 const loadRooms = ([id, checkIn, checkOut, guests]) => userAPI.getStayRooms(id, { checkIn, checkOut, guests }).then((r) => r.data);
@@ -59,6 +61,26 @@ const StayPage = ({ id }) => {
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
   usePageMeta(stay?.name || 'Stay', stay?.description?.slice(0, 155), stay?.images?.[0] || null);
+  useJsonLd(stay ? {
+    '@context': 'https://schema.org',
+    '@type': 'LodgingBusiness',
+    name: stay.name,
+    description: stay.description,
+    image: (stay.images || []).filter(Boolean).slice(0, 5).map((u) => optimizedImage(u, 1200)),
+    url: `${SITE_URL}/stays/${stay._id}`,
+    priceRange: `from ₹${stay.pricePerNight} per night`,
+    address: { '@type': 'PostalAddress', addressLocality: stay.location || 'Munnar', addressRegion: 'Kerala', addressCountry: 'IN' },
+    ...(stay.reviewCount > 0 ? { aggregateRating: { '@type': 'AggregateRating', ratingValue: Number(stay.rating).toFixed(1), reviewCount: stay.reviewCount, bestRating: '5', worstRating: '1' } } : {})
+  } : null);
+  useJsonLd(stay ? {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      { '@type': 'ListItem', position: 2, name: 'Stays', item: `${SITE_URL}/stays` },
+      { '@type': 'ListItem', position: 3, name: stay.name, item: `${SITE_URL}/stays/${stay._id}` }
+    ]
+  } : null);
 
   useEffect(() => {
     if (stay) trackViewContent({ id: stay._id, name: stay.name, category: stay.category, price: stay.pricePerNight });

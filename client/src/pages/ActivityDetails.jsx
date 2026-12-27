@@ -29,6 +29,8 @@ import { scrollToElement } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
 import useGuestDates from '../utils/useGuestDates';
 import usePageMeta from '../utils/usePageMeta';
+import useJsonLd, { SITE_URL } from '../utils/useJsonLd';
+import { optimizedImage } from '../utils/images';
 import { trackViewContent } from '../utils/analytics';
 
 const loadActivity = (id) => userAPI.getSightseeingDetails(id).then((r) => r.data);
@@ -55,6 +57,25 @@ const ActivityPage = ({ id }) => {
   const [requesting, setRequesting] = useState(false);
   const cardRef = useRef(null);
   usePageMeta(activity?.name || 'Experience', activity?.description?.slice(0, 155), activity?.images?.[0] || null);
+  useJsonLd(activity ? {
+    '@context': 'https://schema.org',
+    '@type': 'TouristAttraction',
+    name: activity.name,
+    description: activity.description,
+    image: (activity.images || []).filter(Boolean).slice(0, 5).map((u) => optimizedImage(u, 1200)),
+    url: `${SITE_URL}/activity/${activity._id}`,
+    address: { '@type': 'PostalAddress', addressLocality: activity.location || 'Munnar', addressRegion: 'Kerala', addressCountry: 'IN' },
+    ...(activity.reviewCount > 0 ? { aggregateRating: { '@type': 'AggregateRating', ratingValue: Number(activity.rating).toFixed(1), reviewCount: activity.reviewCount, bestRating: '5', worstRating: '1' } } : {})
+  } : null);
+  useJsonLd(activity ? {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
+      { '@type': 'ListItem', position: 2, name: 'Experiences', item: `${SITE_URL}/experiences` },
+      { '@type': 'ListItem', position: 3, name: activity.name, item: `${SITE_URL}/activity/${activity._id}` }
+    ]
+  } : null);
 
   useEffect(() => {
     if (activity) trackViewContent({ id: activity._id, name: activity.name, category: 'experience', price: activity.pricePerPerson });
