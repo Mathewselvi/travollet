@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import ItemCard from '../components/ItemCard';
 import { DetailNotFound, DetailSkeleton } from '../components/DetailLayout';
 import { userAPI } from '../utils/api';
-import { handleImageError, hideBrokenImage, optimizedImage, preloadImage } from '../utils/images';
+import { handleImageError, hideBrokenImage, optimizedImage, preloadImage, srcSetFor } from '../utils/images';
 import useAsync from '../utils/useAsync';
 import useAutoSlide from '../utils/useAutoSlide';
 import usePageMeta from '../utils/usePageMeta';
@@ -26,7 +26,7 @@ const DestinationDetails = () => {
   const { hold } = useAutoSlide(heroRef, () => show((view.index + 1) % count), count > 1);
   const following = count > 1 ? photos[(view.index + 1) % count] : '';
   useEffect(() => {
-    if (following) preloadImage(optimizedImage(following, 2000));
+    if (following) preloadImage(optimizedImage(following, 1200));
   }, [following]);
   usePageMeta(place?.name || 'Destination', place?.description?.slice(0, 155), photos[0] || null);
 
@@ -38,16 +38,21 @@ const DestinationDetails = () => {
       {/* The title sits at the bottom of the photo; on short screens (landscape phones) the photo grows
           rather than pushing a long title up under the menu bar. */}
       <div ref={heroRef} className="min-h-[60vh] md:min-h-[70vh] relative bg-gray-900 flex flex-col justify-end">
-        {count > 0 && [...new Set([view.from, view.index])].map((index) => (
-          <img
-            key={index}
-            src={optimizedImage(photos[index], 2000)}
-            alt={index === view.index ? place.name : ''}
-            fetchPriority="high"
-            onError={hideBrokenImage}
-            className={`absolute inset-0 w-full h-full object-cover ${index === view.index && view.from !== view.index ? 'animate-photo-in' : ''}`}
-          />
-        ))}
+        {count > 0 && [...new Set([view.from, view.index])].map((index) => {
+          const photoSrcSet = srcSetFor(photos[index], [600, 900, 1200, 1800]) || undefined;
+          return (
+            <img
+              key={index}
+              src={optimizedImage(photos[index], 1200)}
+              srcSet={photoSrcSet}
+              sizes={photoSrcSet ? '100vw' : undefined}
+              alt={index === view.index ? place.name : ''}
+              fetchPriority="high"
+              onError={hideBrokenImage}
+              className={`absolute inset-0 w-full h-full object-cover ${index === view.index && view.from !== view.index ? 'animate-photo-in' : ''}`}
+            />
+          );
+        })}
         <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent"></div>
         <div className="relative p-8 md:p-16 pt-[calc(7rem+env(safe-area-inset-top,0px))] md:pt-[calc(7rem+env(safe-area-inset-top,0px))] text-white">
           <div className="max-w-7xl mx-auto">

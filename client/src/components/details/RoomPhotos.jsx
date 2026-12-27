@@ -55,7 +55,7 @@ const RoomPhotos = ({ photos, name, dimmed, onOpen }) => {
             aria-label={i ? undefined : `See photos of the ${name}`}
             className="block h-full w-full shrink-0 snap-center overflow-hidden"
           >
-            <img src={optimizedImage(src, 600)} srcSet={srcSetFor(src, [300, 600, 900]) || undefined} sizes="100vw" alt="" loading={seen && i <= at + 1 ? 'eager' : 'lazy'} decoding="async" draggable={false} onError={handleImageError} className={`h-full w-full object-cover transition-transform duration-700 group-hover:scale-105 ${dimmed ? 'grayscale opacity-70' : ''}`} />
+            <img src={optimizedImage(src, 600)} srcSet={srcSetFor(src, [300, 600, 900]) || undefined} sizes="100vw" alt={i === 0 ? name : ''} loading={seen && i <= at + 1 ? 'eager' : 'lazy'} decoding="async" draggable={false} onError={handleImageError} className={`h-full w-full object-cover transition-transform duration-700 group-hover:scale-105 ${dimmed ? 'grayscale opacity-70' : ''}`} />
           </button>
         ))}
       </div>
