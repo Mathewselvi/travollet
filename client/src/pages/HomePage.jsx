@@ -328,23 +328,26 @@ const HomePage = () => {
         <div className="max-w-[1400px] mx-auto px-6">
           <div className="flex flex-col lg:flex-row items-center gap-14 lg:gap-20">
             <div className="w-full lg:w-1/2 reveal-on-scroll">
-              <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Our Philosophy</span>
+              <span className="text-sm font-bold text-gray-500 uppercase tracking-[0.2em] mb-6 block">Who We Are</span>
               <h2 className="text-4xl lg:text-6xl font-bold text-black mb-8 leading-tight font-serif">
-                Crafting Unforgettable <br />
-                <span className="text-gray-400">Travel Experiences</span>
+                Munnar Trips,<br />
+                <span className="text-gray-400">Planned Properly</span>
               </h2>
               <p className="text-gray-600 text-xl mb-12 leading-relaxed font-light">
-                We believe that travel is more than just moving from one place to another. It&apos;s about immersion, connection, and transformation.
-                With over a decade of expertise in luxury travel, we curate journeys that go beyond the ordinary.
+                We are a team of locals from Munnar who plan every trip personally — stay, driver, pickups and sightseeing in one request. No guesswork, no call centres.
               </p>
-              <div className="flex gap-16">
+              <div className="flex flex-col sm:flex-row gap-8 sm:gap-16">
                 <div>
-                  <p className="text-5xl font-bold text-black mb-2 font-serif">500+</p>
-                  <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Journeys Created</p>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">Local team in Munnar</p>
+                  <p className="text-gray-400 text-sm leading-snug">We know the roads, the weather and the stays.</p>
                 </div>
                 <div>
-                  <p className="text-5xl font-bold text-black mb-2 font-serif">50+</p>
-                  <p className="text-gray-400 uppercase text-xs tracking-widest font-bold">Destinations</p>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">Confirmed by phone or WhatsApp</p>
+                  <p className="text-gray-400 text-sm leading-snug">A real person checks and confirms your booking.</p>
+                </div>
+                <div>
+                  <p className="text-lg font-bold text-black mb-1 font-serif">No online payment</p>
+                  <p className="text-gray-400 text-sm leading-snug">Pay only after we confirm everything with you.</p>
                 </div>
               </div>
             </div>

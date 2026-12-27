@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import SlideShowButton from '../components/common/SlideShowButton';
 import { useContent } from '../context/hooks';
 import { galleryAPI } from '../utils/api';
-import { handleImageError, hideBrokenImage, optimizedImage } from '../utils/images';
+import { handleImageError, hideBrokenImage, optimizedImage, preloadImage } from '../utils/images';
 import { lockScroll, unlockScroll } from '../utils/scroll';
 import useAsync from '../utils/useAsync';
+import useAutoSlide, { lessMotion } from '../utils/useAutoSlide';
 import usePageMeta from '../utils/usePageMeta';
 
 const HERO_IMAGE = 'https://images.unsplash.com/photo-1500835556837-99ac94a94552?q=80&w=2000&auto=format&fit=crop';
@@ -22,14 +24,23 @@ const GalleryPage = () => {
   const openerRef = useRef(null);
   const count = images?.length || 0;
   const isOpen = openIndex !== null;
+  // The open photo moves on to the next by itself, until paused.
+  const photoRef = useRef(null);
+  const [playing, setPlaying] = useState(true);
+  const { hold } = useAutoSlide(photoRef, () => setOpenIndex((i) => (i + 1) % count), isOpen && playing && count > 1);
+  useEffect(() => {
+    if (isOpen && count > 1) preloadImage(optimizedImage(images[(openIndex + 1) % count].imageUrl, 1800));
+  }, [isOpen, openIndex, images, count]);
 
   // Keyboard controls, no page scrolling behind the viewer, and focus back on the photo it was opened from.
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (event) => {
       if (event.key === 'Escape') setOpenIndex(null);
-      if (event.key === 'ArrowRight') setOpenIndex((i) => (i + 1) % count);
-      if (event.key === 'ArrowLeft') setOpenIndex((i) => (i - 1 + count) % count);
+      const by = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!by) return;
+      hold();
+      setOpenIndex((i) => (i + by + count) % count);
     };
     lockScroll();
     window.addEventListener('keydown', onKey);
@@ -39,14 +50,16 @@ const GalleryPage = () => {
       window.removeEventListener('keydown', onKey);
       openerRef.current?.focus();
     };
-  }, [isOpen, count]);
+  }, [isOpen, count, hold]);
 
   const openPhoto = (event, index) => {
     openerRef.current = event.currentTarget;
+    setPlaying(true);
     setOpenIndex(index);
   };
   const step = (event, delta) => {
     event.stopPropagation();
+    hold();
     setOpenIndex((i) => (i + delta + count) % count);
   };
 
@@ -65,7 +78,7 @@ const GalleryPage = () => {
           <span className="text-sm font-bold text-gold uppercase tracking-[0.2em] mb-4 block">Visual Stories</span>
           <h1 className="text-5xl md:text-7xl font-bold font-serif mb-6">Our Gallery</h1>
           <p className="text-gray-200 text-xl font-light max-w-2xl mx-auto">
-            A curated collection of moments from our travelers&apos; journeys. Explore the world through their eyes.
+            Photos from our guests&apos; trips to Munnar: tea hills, misty mornings, waterfalls and stays.
           </p>
         </div>
       </div>
@@ -133,6 +146,10 @@ const GalleryPage = () => {
             <svg className="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
 
+          {count > 1 && !lessMotion() && (
+            <SlideShowButton playing={playing} onToggle={(event) => { event.stopPropagation(); setPlaying(!playing); }} className="absolute right-20 top-6 z-[60]" />
+          )}
+
           {count > 1 && (
             <>
               <button
@@ -154,12 +171,13 @@ const GalleryPage = () => {
             </>
           )}
 
-          <figure className="relative max-w-full max-h-full flex flex-col items-center justify-center" onClick={(event) => event.stopPropagation()}>
+          <figure ref={photoRef} className="relative max-w-full max-h-full flex flex-col items-center justify-center" onClick={(event) => event.stopPropagation()}>
             <img
+              key={open._id}
               src={optimizedImage(open.imageUrl, 1800)}
               alt={open.caption || `Photo ${openIndex + 1} of ${count}`}
               onError={handleImageError}
-              className="max-w-full max-h-[85vh] object-contain rounded-lg shadow-2xl"
+              className="animate-photo-in max-w-full max-h-[85vh] object-contain rounded-lg shadow-2xl"
             />
             {open.caption && (
               <figcaption className="text-white/90 text-lg md:text-xl font-light mt-6 text-center max-w-2xl leading-relaxed">{open.caption}</figcaption>

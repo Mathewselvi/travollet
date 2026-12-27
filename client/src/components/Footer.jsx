@@ -37,7 +37,7 @@ const Footer = () => {
               <img src={logo} alt="Travollet" width="160" height="160" loading="lazy" decoding="async" className="h-40 w-auto brightness-0 invert" />
             </Link>
             <p className="text-gray-400 text-sm leading-relaxed mb-6">
-              Curating extraordinary journeys for the modern explorer. We believe in travel that transforms.
+              Munnar trips planned by locals. Stay, driver and sightseeing in one request — confirmed personally.
             </p>
             {(phoneHref || settings.email) && (
               <p className="text-gray-400 text-sm leading-relaxed mb-6">
@@ -81,7 +81,7 @@ const Footer = () => {
 
           <div>
             <h2 className="text-sm font-bold uppercase tracking-widest mb-6">Newsletter</h2>
-            <p className="text-gray-400 text-sm mb-4">Subscribe to receive travel inspiration and exclusive offers.</p>
+            <p className="text-gray-400 text-sm mb-4">Munnar tips and offers, at most once a month.</p>
             {status === 'done' ? (
               <p className="text-sm text-gold" role="status">Thank you for subscribing!</p>
             ) : (

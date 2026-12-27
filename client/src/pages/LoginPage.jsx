@@ -35,9 +35,9 @@ const LoginPage = () => {
       imageKey="login_hero_bg"
       fallbackImage="https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1500&q=80"
       heading="Welcome Back"
-      text="Continue your journey to the world's most exclusive destinations."
+      text="Sign in to see your Munnar trip requests and booking updates."
     >
-      <AuthHeading title="Sign In" subtitle="Access your personalized travel dashboard" />
+      <AuthHeading title="Sign In" subtitle="See your requests, booking updates and trip details" />
       <AuthError>{error}</AuthError>
       <GoogleLoginButton text="signin_with" divider="Or continue with email" />
 

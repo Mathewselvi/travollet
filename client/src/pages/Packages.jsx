@@ -52,7 +52,7 @@ const Packages = () => {
         imageKey="packages_hero_bg"
         fallback="https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?ixlib=rb-4.0.3&auto=format&fit=crop&w=2021&q=80"
         title={<>Curated <span className="text-gold">Journeys</span></>}
-        subtitle="Experience the world's most breathtaking destinations with our meticulously crafted travel packages."
+        subtitle="Ready-made Munnar trips with stay, transport and sightseeing. See the full price before you request."
       />
 
       {/* Packages Grid */}
