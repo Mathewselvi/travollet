@@ -1304,6 +1304,17 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.equal(own.sightseeingSchedule[0].sightseeing.meetingPoint, 'KFDC office, Suryanelli', 'confirmed guests get the meeting point');
     assert.equal(own.sightseeingSchedule[0].sightseeing.operatorPhone, undefined);
   });
+  await test('experiences: private-only activity requires no pricePerPerson', async () => {
+    const r = await call('POST', '/admin/sightseeing', {
+      name: 'Ponmudi Jeep Package', duration: '3 hours', description: 'Jeep', location: 'Ponmudi',
+      privateOnly: true, privatePrice: 3000, privateGroupSize: 6
+    }, adminToken);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.item.pricePerPerson, 0);
+    assert.equal(r.data.item.privateOnly, true);
+    assert.equal(r.data.item.privatePrice, 3000);
+  });
+
   await test('settings: advance and Google rating are public; asking owners automatically is not', async () => {
     assert.equal((await call('PUT', '/admin/settings', { advancePercent: 120 }, adminToken)).status, 400);
     assert.equal((await call('PUT', '/admin/settings', { googleRating: 7 }, adminToken)).status, 400);

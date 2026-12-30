@@ -155,6 +155,7 @@ const fieldOf = (resource, name) => resource.fields.find((f) => f.name === name)
 
 const validate = (resource, values) => {
   for (const f of resource.fields) {
+    if (f.showWhen && !f.showWhen(values)) continue;
     const v = values[f.name];
     // e.g. a stay's own price is worked out from its room types when it has some.
     const covered = f.requiredUnless && values[f.requiredUnless]?.some((row) => !rowIsBlank(fieldOf(resource, f.requiredUnless), row));
@@ -565,22 +566,26 @@ const FormBody = ({ resource, initial, id, refs }) => {
 
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-8 p-6 pb-0 md:p-8 md:pb-0">
-      {resource.sections.map((section) => (
-        <div key={section.title}>
-          <h2 className={`text-lg font-bold text-black border-b border-gray-100 pb-2 ${section.note ? 'mb-3' : 'mb-6'}`}>{section.title}</h2>
-          {section.note && <p className="text-sm text-gray-500 mb-6">{section.note}</p>}
-          <div className={GRID[section.cols]}>
-            {section.fields.map((name) => {
-              const field = fieldByName[name];
-              return (
-                <div key={name} className={field.full ? FULL[section.cols] : ''}>
-                  <Field field={field} value={values[name]} refs={refs} onChange={set(name)} />
-                </div>
-              );
-            })}
+      {resource.sections.map((section) => {
+        if (section.showWhen && !section.showWhen(values)) return null;
+        return (
+          <div key={section.title}>
+            <h2 className={`text-lg font-bold text-black border-b border-gray-100 pb-2 ${section.note ? 'mb-3' : 'mb-6'}`}>{section.title}</h2>
+            {section.note && <p className="text-sm text-gray-500 mb-6">{section.note}</p>}
+            <div className={GRID[section.cols]}>
+              {section.fields.map((name) => {
+                const field = fieldByName[name];
+                if (field.showWhen && !field.showWhen(values)) return null;
+                return (
+                  <div key={name} className={field.full ? FULL[section.cols] : ''}>
+                    <Field field={field} value={values[name]} refs={refs} onChange={set(name)} />
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
 
       {'isActive' in values && (
         <div className="pt-6 border-t border-gray-100">

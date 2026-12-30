@@ -32,8 +32,8 @@ const sightseeingSchema = new mongoose.Schema({
   },
   pricePerPerson: {
     type: Number,
-    required: true,
-    min: 0
+    min: 0,
+    default: 0
   },
   // What the owner/operator charges us per person. Only admins see it (select: false).
   costPerPerson: {

@@ -1,5 +1,6 @@
 import { GROUPS } from '../../utils/groups';
 import { budgetOf } from '../../utils/budgets';
+import { formatMoney } from '../../utils/format';
 
 // Everything the admin can add and edit, described once. The list page and the form are
 // generated from these descriptions, so every type behaves the same way.
@@ -253,15 +254,24 @@ export const RESOURCES = [
     columns: [
       { key: 'name', label: 'Activity', type: 'name', image: 'images', sub: 'location' },
       { key: 'duration', label: 'Duration', type: 'text' },
-      { key: 'pricePerPerson', label: 'Price/Person', type: 'money', costKey: 'costPerPerson' },
-      { key: 'maxSlotsPerDay', label: 'Places/Day', type: 'number', wideOnly: true, format: (v, item) => (item.slots?.length ? item.slots.reduce((sum, s) => sum + s.capacity, 0) : v) },
+      { key: 'pricePerPerson', label: 'Price', format: (v, item) => item.privateOnly ? `${formatMoney(item.privatePrice)} / trip` : `${formatMoney(v)} / person` },
+      { key: 'maxSlotsPerDay', label: 'Places/Day', type: 'number', wideOnly: true, format: (v, item) => (item.privateOnly ? '—' : item.slots?.length ? item.slots.reduce((sum, s) => sum + s.capacity, 0) : v) },
       { key: 'isActive', label: 'Status', type: 'active' }
     ],
+    check: (values) => {
+      if (values.privateOnly) {
+        if (values.privatePrice === '' || values.privatePrice === null || values.privatePrice === undefined) return 'Enter the price for a private trip.';
+        if (!values.privateGroupSize) return 'Enter the group size (seats in the vehicle).';
+      } else if (values.pricePerPerson === '' || values.pricePerPerson === null || values.pricePerPerson === undefined) {
+        return 'Price per Person is required.';
+      }
+      return null;
+    },
     sections: [
-      { title: 'Activity Information', cols: 2, fields: ['name', 'duration', 'durationHours', 'pricePerPerson', 'costPerPerson', 'location', 'difficulty', 'minAge'] },
+      { title: 'Activity Information', cols: 2, fields: ['name', 'duration', 'durationHours', 'location', 'difficulty', 'minAge'] },
+      { title: 'Pricing', cols: 2, note: 'Tick "Private trips only" if guests book the whole vehicle or guide — not sharing with others.', fields: ['privateOnly', 'pricePerPerson', 'costPerPerson', 'privatePrice', 'privateCost', 'privateGroupSize'] },
       { title: 'Details & Media', cols: 1, fields: ['description', 'highlights', 'included', 'notIncluded', 'images'] },
-      { title: 'Start Times & Capacity', cols: 1, note: 'With start times, guests pick a time and each time has its own places. Without them, the daily capacity is used.', fields: ['maxSlotsPerDay', 'slots'] },
-      { title: 'Private Trips', cols: 2, note: 'Optional. A group books the whole jeep or guide for themselves at one price per group.', fields: ['privatePrice', 'privateCost', 'privateGroupSize', 'privateOnly'] },
+      { title: 'Availability', cols: 1, showWhen: (v) => !v.privateOnly, note: 'How many people can book each day. Add start times when guests should pick a slot.', fields: ['maxSlotsPerDay', 'slots'] },
       { title: 'The Plan, Stop by Stop', cols: 1, fields: ['timeline'] },
       { title: 'Good to Know', cols: 2, fields: ['whatToBring', 'notSuitableFor', 'hotelPickup', 'pickupNote', 'bestTime', 'rainPlan', 'closedSeasons'] },
       { title: 'Our Take', cols: 1, note: 'Your honest word on the experience: when to go, what to skip, what surprised you.', fields: ['teamNote', 'headsUp', 'lastVisitedOn'] },
@@ -271,17 +281,21 @@ export const RESOURCES = [
       { name: 'name', label: 'Activity Name', type: 'text', required: true, full: true, placeholder: 'e.g. Kolukkumalai Jeep Safari' },
       { name: 'duration', label: 'Duration', type: 'text', required: true, placeholder: 'e.g. 2 hours' },
       { name: 'durationHours', label: 'Duration in Hours', type: 'number', decimals: true, max: 72, placeholder: 'e.g. 2.5', hint: 'For sorting and filters.' },
-      { name: 'pricePerPerson', label: 'Price per Person', type: 'money', required: true },
-      { name: 'costPerPerson', label: 'Your Cost per Person', type: 'money', hint: 'What the operator charges you. Only you see this.' },
       { name: 'location', label: 'Location', type: 'text', required: true, placeholder: 'The area, e.g. Suryanelli', hint: 'The exact meeting point goes in the private section.' },
       { name: 'difficulty', label: 'Difficulty', type: 'select', options: choices([['easy', 'Easy'], ['moderate', 'Moderate'], ['challenging', 'Challenging']]) },
       { name: 'minAge', label: 'Minimum Age', type: 'number', max: 99, placeholder: 'e.g. 6' },
+      { name: 'privateOnly', label: 'Private trips only', type: 'checkbox', hint: 'The whole jeep or guide is booked for one group at a fixed price.' },
+      { name: 'pricePerPerson', label: 'Price per Person', type: 'money', showWhen: (v) => !v.privateOnly },
+      { name: 'costPerPerson', label: 'Your Cost per Person', type: 'money', showWhen: (v) => !v.privateOnly, hint: 'What the operator charges you. Only you see this.' },
+      { name: 'privatePrice', label: 'Price per Trip', type: 'money', showWhen: (v) => !!v.privateOnly, hint: 'One flat price for the whole group.' },
+      { name: 'privateCost', label: 'Your Cost per Trip', type: 'money', showWhen: (v) => !!v.privateOnly, hint: 'Only you see this.' },
+      { name: 'privateGroupSize', label: 'Group Size', type: 'number', min: 1, max: 100, showWhen: (v) => !!v.privateOnly, placeholder: 'e.g. 6', hint: 'Max people the vehicle or guide takes. Bigger groups pay for two.' },
       { name: 'description', label: 'Description', type: 'textarea', required: true, rows: 4, placeholder: 'Detailed description of the activity...' },
       { name: 'highlights', label: 'Highlights', type: 'list', hint: 'One per line, e.g. Sunrise views' },
       { name: 'included', label: "What's Included", type: 'list', hint: 'One per line, e.g. Guide, Entry tickets' },
       { name: 'notIncluded', label: 'Not Included', type: 'list', hint: 'One per line, e.g. Breakfast, Camera fee' },
       { name: 'images', label: 'Images', type: 'images', hint: '3+ photos look best.' },
-      { name: 'maxSlotsPerDay', label: 'Daily Capacity', type: 'number', required: true, min: 1, default: 20, hint: 'Max people per day (when there are no start times)' },
+      { name: 'maxSlotsPerDay', label: 'Daily Capacity', type: 'number', min: 1, default: 20, hint: 'Max people per day (when there are no start times)' },
       {
         name: 'slots',
         label: 'Start Times',
@@ -299,10 +313,6 @@ export const RESOURCES = [
           { name: 'capacity', label: 'Places', type: 'number', required: true, min: 1, default: 12 }
         ]
       },
-      { name: 'privatePrice', label: 'Private Trip Price', type: 'money', hint: 'For one group' },
-      { name: 'privateCost', label: 'Your Cost per Private Trip', type: 'money', hint: 'Only you see this.' },
-      { name: 'privateGroupSize', label: 'Group Size', type: 'number', min: 1, max: 100, placeholder: 'e.g. 6', hint: 'Most people in one private trip (a jeep\'s seats). Bigger groups pay for two.' },
-      { name: 'privateOnly', label: 'Private trips only', type: 'checkbox', hint: 'Never shared with other guests.' },
       {
         name: 'timeline',
         label: 'Stops',
