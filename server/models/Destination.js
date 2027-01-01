@@ -26,6 +26,10 @@ const destinationSchema = new mongoose.Schema({
     bestTimeToVisit: {
         type: String
     },
+    // Map position, so the virtual guide can suggest this place to guests staying nearby.
+    coordinates: {
+        type: new mongoose.Schema({ lat: Number, lng: Number }, { _id: false })
+    },
     isActive: {
         type: Boolean,
         default: true

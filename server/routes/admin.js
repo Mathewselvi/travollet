@@ -5,6 +5,7 @@ const Stay = require('../models/Stay');
 const Transportation = require('../models/Transportation');
 const Sightseeing = require('../models/Sightseeing');
 const Destination = require('../models/Destination');
+const GuidePlace = require('../models/GuidePlace');
 const AirportTransfer = require('../models/AirportTransfer');
 const TourPackage = require('../models/TourPackage');
 const Package = require('../models/Package');
@@ -293,7 +294,20 @@ const RESOURCES = [
     Model: Destination,
     label: 'Destination',
     sort: { createdAt: -1 },
-    fields: ['name', 'description', 'location', 'type', 'images', 'bestTimeToVisit', 'isActive'],
+    fields: ['name', 'description', 'location', 'type', 'images', 'bestTimeToVisit', 'coordinates', 'isActive'],
+    prepare: prepareLocation,
+    inUse: async () => null
+  },
+  {
+    path: 'guide-places',
+    Model: GuidePlace,
+    label: 'Guide place',
+    sort: { category: 1, name: 1 },
+    fields: ['name', 'category', 'area', 'description', 'tip', 'foodType', 'priceLevel', 'openHours', 'image', 'coordinates', 'isActive'],
+    prepare: async (data, doc) => {
+      await prepareLocation(data);
+      if ((!doc || 'coordinates' in data) && !data.coordinates) throw new BookingInputError('Add the map position: paste a Google Maps link or "latitude, longitude".');
+    },
     inUse: async () => null
   },
   {

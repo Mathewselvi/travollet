@@ -75,6 +75,12 @@ const connectDB = () => {
         const { BUDGET_IDS, budgetFilter } = require('./utils/budgets');
         Promise.all(BUDGET_IDS.map((id) => Stay.updateMany({ ...budgetFilter(id), category: { $ne: id } }, { $set: { category: id } })))
           .catch((error) => console.warn('[DB] Budget groups not updated:', error.message));
+        // The virtual guide starts with well-known Munnar sights (only when its list is empty).
+        if (process.env.NODE_ENV !== 'test') {
+          require('./utils/guideStarter').ensureStarterPlaces()
+            .then((added) => { if (added) console.log(`[GUIDE] Added ${added} starter places.`); })
+            .catch((error) => console.warn('[GUIDE] Starter places not added:', error.message));
+        }
       })
       .catch((error) => {
         connecting = null;

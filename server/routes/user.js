@@ -27,6 +27,7 @@ const {
   readWishes, rankStays, labelsOf, plainReason, PICKS
 } = require('../utils/stayFinder');
 const { aiPicks } = require('../utils/aiPicker');
+const { guideFor } = require('../utils/virtualGuide');
 
 const router = express.Router();
 
@@ -335,6 +336,16 @@ router.get('/stays/details/:id', async (req, res) => {
   if (!stay) return;
   const [rated] = await withRatings('stay', [publicStay(stay)]);
   res.json(rated);
+});
+
+
+// The virtual guide for a stay: places to see, eat and do nearby, with rounded distances.
+router.get('/stays/details/:id/guide', rateLimit({ name: 'guide', windowMs: 60 * 1000, max: 60 }), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Stay not found' });
+  const guide = await guideFor(req.params.id);
+  if (!guide) return res.status(404).json({ message: 'Stay not found' });
+  res.set('Cache-Control', 'public, max-age=600');
+  res.json(guide);
 });
 
 

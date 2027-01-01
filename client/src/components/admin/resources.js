@@ -32,6 +32,9 @@ const OUR_TAKE = [
   { name: 'lastVisitedOn', label: 'We Last Visited On', type: 'date', hint: 'Guests see "Visited by our team in Nov 2026".' }
 ];
 
+const GUIDE_CATEGORIES = [['viewpoint', 'Viewpoint'], ['waterfall', 'Waterfall'], ['lake_dam', 'Lake & dam'], ['park', 'Park & garden'], ['tea_estate', 'Tea estate'], ['heritage', 'Museum & heritage'], ['restaurant', 'Restaurant'], ['cafe', 'Café'], ['shop', 'Tea & spice shop'], ['activity', 'Activity']];
+const GUIDE_CATEGORY_LABEL = Object.fromEntries(GUIDE_CATEGORIES);
+
 const VEHICLE_TYPES = { cab_with_driver: 'Cab with driver', bike_rental: 'Bike rental', scooter_rental: 'Scooter rental' };
 
 // In sidebar order.
@@ -381,7 +384,8 @@ export const RESOURCES = [
     ],
     sections: [
       { title: 'Place Information', cols: 2, fields: ['name', 'type', 'location', 'bestTimeToVisit'] },
-      { title: 'Details & Media', cols: 1, fields: ['description', 'images'] }
+      { title: 'Details & Media', cols: 1, fields: ['description', 'images'] },
+      { title: 'Map Position', cols: 1, note: 'Optional. With a map position, the virtual guide suggests this place to guests staying nearby.', fields: ['coordinates'] }
     ],
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Top Station' },
@@ -390,6 +394,47 @@ export const RESOURCES = [
       { name: 'bestTimeToVisit', label: 'Best Time To Visit', type: 'text', placeholder: 'e.g. September to March' },
       { name: 'description', label: 'Description', type: 'textarea', required: true, rows: 4 },
       { name: 'images', label: 'Images', type: 'images', required: true },
+      { name: 'coordinates', label: 'Map Position', type: 'coordinates', full: true, placeholder: 'Paste a Google Maps link, or 10.1183, 77.2447' },
+      ACTIVE
+    ]
+  },
+  {
+    path: 'guide-places',
+    label: 'Guide Place',
+    navLabel: 'Guide Places',
+    icon: 'pin',
+    heading: 'Virtual Guide Places',
+    subtitle: 'What to see, where to eat and what to do near each stay. The guide only suggests places from this list.',
+    addLabel: 'Add New Place',
+    createText: 'Add a place the virtual guide can suggest.',
+    editText: 'Update this place.',
+    emoji: '🧭',
+    emptyTitle: 'No Guide Places Yet',
+    emptyText: 'Add viewpoints, restaurants and cafés near your stays.',
+    titleField: 'name',
+    active: { title: 'Use in the Guide', text: 'Unchecking this stops the guide from suggesting this place.', on: 'In guide', off: 'Hidden' },
+    columns: [
+      { key: 'name', label: 'Place', type: 'name', image: 'image', sub: 'area' },
+      { key: 'category', label: 'Type', type: 'text', value: (item) => GUIDE_CATEGORY_LABEL[item.category] || item.category },
+      { key: 'isActive', label: 'Status', type: 'active' }
+    ],
+    sections: [
+      { title: 'The Place', cols: 2, fields: ['name', 'category', 'area', 'coordinates'] },
+      { title: 'What Guests Should Know', cols: 1, note: 'Only facts you know. The AI writes its short note from these, and never adds its own.', fields: ['description', 'tip'] },
+      { title: 'For Restaurants & Cafés', cols: 3, fields: ['foodType', 'priceLevel', 'openHours'] },
+      { title: 'Photo', cols: 1, fields: ['image'] }
+    ],
+    fields: [
+      { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Saravana Bhavan' },
+      { name: 'category', label: 'Type', type: 'select', required: true, default: 'restaurant', options: GUIDE_CATEGORIES.map(([value, label]) => ({ value, label })) },
+      { name: 'area', label: 'Area', type: 'text', placeholder: 'e.g. Munnar town, near the bus stand' },
+      { name: 'coordinates', label: 'Map Position', type: 'coordinates', required: true, placeholder: 'Paste a Google Maps link, or 10.0889, 77.0595', hint: 'Used to work out the distance from each stay. Guests never see a stay\'s exact location.' },
+      { name: 'description', label: 'Description', type: 'textarea', required: true, rows: 3, placeholder: 'e.g. Vegetarian South Indian meals and dosas, busy at lunch. Clean and quick.' },
+      { name: 'tip', label: 'Our Tip', type: 'textarea', rows: 2, placeholder: 'e.g. Try the ghee roast. Go before 12:30 to skip the queue.' },
+      { name: 'foodType', label: 'Food', type: 'text', placeholder: 'e.g. Kerala meals, veg & non-veg' },
+      { name: 'priceLevel', label: 'Price', type: 'select', options: choices([['budget', 'Budget'], ['mid', 'Mid-range'], ['premium', 'Premium']]) },
+      { name: 'openHours', label: 'Open', type: 'text', placeholder: 'e.g. 7 am – 10 pm' },
+      { name: 'image', label: 'Photo', type: 'image' },
       ACTIVE
     ]
   },

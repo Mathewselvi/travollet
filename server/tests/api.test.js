@@ -1930,6 +1930,59 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     }
   }
 
+  console.log('\nVirtual guide');
+  await test('virtual guide: places near a stay, rounded distances, private position kept', async () => {
+    const noPin = await call('POST', '/admin/guide-places', { name: 'Nowhere Cafe', category: 'cafe', description: 'Coffee and snacks in town.' }, adminToken);
+    assert.equal(noPin.status, 400, 'a guide place needs a map position');
+    const cafe = await call('POST', '/admin/guide-places', {
+      name: 'Hill View Cafe', category: 'cafe', area: 'Pothamedu', description: 'Coffee and snacks with a valley view.',
+      tip: 'Sit on the terrace for the sunset.', foodType: 'Snacks & coffee', priceLevel: 'budget',
+      coordinates: 'https://www.google.com/maps/place/x/@10.0700,77.0650,17z'
+    }, adminToken);
+    assert.equal(cafe.status, 201, JSON.stringify(cafe.data));
+    assert.deepEqual(cafe.data.item.coordinates, { lat: 10.07, lng: 77.065 }, 'position read from the map link');
+    await call('POST', '/admin/guide-places', { name: 'Far Diner', category: 'restaurant', description: 'Meals far away.', coordinates: '10.5, 77.5' }, adminToken);
+    await call('POST', '/admin/guide-places', { name: 'Top Station', category: 'viewpoint', description: 'Views over Tamil Nadu.', coordinates: '10.1183, 77.2447' }, adminToken);
+    await call('POST', '/admin/guide-places', { name: 'Hidden Falls', category: 'waterfall', description: 'Not shown.', coordinates: '10.06, 77.06', isActive: false }, adminToken);
+    const place = await call('POST', '/admin/destinations', { name: 'Tea Museum', description: 'History of tea.', location: 'Nallathanni', images: ['https://res.cloudinary.com/democloud/image/upload/v1/t.jpg'], coordinates: '10.0942, 77.0507' }, adminToken);
+    assert.equal(place.status, 201, JSON.stringify(place.data));
+
+    const r = await call('GET', `/user/stays/details/${villaId}/guide`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.available, true);
+    const text = JSON.stringify(r.data);
+    assert.ok(!text.includes('10.07654') && !text.includes('77.06321'), 'the stay position is never sent');
+    const see = r.data.groups.find((g) => g.id === 'see');
+    const eat = r.data.groups.find((g) => g.id === 'eat');
+    assert.ok(eat && eat.places.some((p) => p.name === 'Hill View Cafe'), 'nearby cafe suggested');
+    assert.ok(!text.includes('Far Diner'), 'a restaurant 60 km away is left out');
+    assert.ok(!text.includes('Hidden Falls'), 'hidden places are left out');
+    const names = see.places.map((p) => p.name);
+    assert.ok(names.includes('Tea Museum') && names.includes('Top Station'), JSON.stringify(names));
+    assert.ok(names.indexOf('Tea Museum') < names.indexOf('Top Station'), 'closest first');
+    const museum = see.places.find((p) => p.name === 'Tea Museum');
+    assert.equal(museum.link, `/destinations/${place.data.item._id}`);
+    const hill = eat.places.find((p) => p.name === 'Hill View Cafe');
+    assert.match(hill.distance, /^(Under 1 km|About \d+ km)$/);
+    assert.match(hill.drive, /min drive$/);
+    assert.equal(hill.note, 'Sit on the terrace for the sunset.', 'without AI the team tip is shown');
+    assert.equal(r.data.ai, false);
+
+    const plain = await call('GET', `/user/stays/details/${stay._id}/guide`);
+    assert.equal(plain.status, 200);
+    assert.equal(plain.data.available, false, 'a stay without a map position has no guide');
+    assert.equal((await call('GET', '/user/stays/details/not-an-id/guide')).status, 404);
+  });
+
+  await test('virtual guide: AI notes are checked before use', async () => {
+    const { readNotes } = require(path.join(SERVER, 'utils/virtualGuide.js'));
+    assert.equal(readNotes('not json', 3), null);
+    const good = readNotes('```json\n{"intro":"You are close to lakes and tea estates.","notes":{"P1":"Go early for the clearest views.","P9":"made up","P2":"ok"}}\n```', 2);
+    assert.equal(good.notes[0], 'Go early for the clearest views.');
+    assert.equal(good.notes[1], undefined, 'too short notes are dropped');
+    assert.equal(Object.keys(good.notes).length, 1, 'labels we did not give are ignored');
+  });
+
   console.log('\nMeta preview (social link previews)');
   await test('meta-preview: bot gets HTML with OG tags; human gets redirect', async () => {
     const baseUrl = `http://127.0.0.1:${srv.address().port}`;

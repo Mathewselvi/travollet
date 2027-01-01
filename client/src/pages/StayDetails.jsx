@@ -6,6 +6,7 @@ import { DetailNotFound } from '../components/DetailLayout';
 import RequestItemDialog from '../components/RequestItemDialog';
 import AboutSection from '../components/details/AboutSection';
 import AreaMap from '../components/details/AreaMap';
+import VirtualGuide from '../components/details/VirtualGuide';
 import { StayGoodToKnow } from '../components/details/GoodToKnow';
 import IconList from '../components/details/IconList';
 import OurTake from '../components/details/OurTake';
@@ -228,6 +229,7 @@ const StayPage = ({ id }) => {
           <div><OurTake note={stay.teamNote} headsUp={stay.headsUp} visitedOn={stay.lastVisitedOn} /></div>
         )}
         <AreaMap area={stay.area} />
+        <VirtualGuide stayId={stay._id} />
         <ReviewsSection type="stay" itemId={stay._id} />
         <TripExtras dates={datesReady ? { checkIn: dates.checkIn, checkOut: dates.checkOut } : null} guests={guests} onKeepStay={keepStayInTrip} />
       </SlidesPage>

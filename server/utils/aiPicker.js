@@ -95,14 +95,14 @@ const withTimeout = async (url, options) => {
   }
 };
 
-const askGemini = async (key, model, prompt) => {
+const askGemini = async (key, model, prompt, system = INSTRUCTIONS, maxTokens = 2048) => {
   const res = await withTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
+      systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0.4, maxOutputTokens: 2048 }
+      generationConfig: { responseMimeType: 'application/json', temperature: 0.4, maxOutputTokens: maxTokens }
     })
   });
   if (!res.ok) throw new Error(`Gemini answered ${res.status}`);
@@ -110,15 +110,15 @@ const askGemini = async (key, model, prompt) => {
   return (data.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('');
 };
 
-const askClaude = async (key, model, prompt) => {
+const askClaude = async (key, model, prompt, system = INSTRUCTIONS, maxTokens = 800) => {
   const res = await withTimeout('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
       model,
-      max_tokens: 800,
+      max_tokens: maxTokens,
       temperature: 0.4,
-      system: INSTRUCTIONS,
+      system,
       messages: [{ role: 'user', content: prompt }]
     })
   });
@@ -175,4 +175,20 @@ const aiPicks = async (input) => {
   }
 };
 
-module.exports = { aiPicks, aiEnabled, readPicks, promptFor, DEFAULT_MODELS };
+// Any other short AI job (the virtual guide): the raw text answer, or null when the AI is off,
+// slow or failing. The caller checks the answer itself.
+const askAi = async ({ system, prompt, maxTokens = 1500, label = 'AI' }) => {
+  const provider = providerSetting();
+  if (!provider) return null;
+  const model = String(process.env.AI_MODEL || '').trim() || DEFAULT_MODELS[provider.name];
+  try {
+    return provider.name === 'claude'
+      ? await askClaude(provider.key, model, prompt, system, maxTokens)
+      : await askGemini(provider.key, model, prompt, system, maxTokens);
+  } catch (error) {
+    console.warn(`[${label}] AI unavailable:`, error.name === 'AbortError' ? 'timed out' : error.message);
+    return null;
+  }
+};
+
+module.exports = { aiPicks, aiEnabled, askAi, readPicks, promptFor, DEFAULT_MODELS };

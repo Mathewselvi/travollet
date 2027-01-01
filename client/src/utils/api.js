@@ -53,6 +53,7 @@ export const userAPI = {
   getStayDetails: (id) => api.get(`/user/stays/details/${id}`),
   // Room types with what is free and the price for dates and travellers.
   getStayRooms: (id, params) => api.get(`/user/stays/details/${id}/rooms`, { params }),
+  getStayGuide: (id) => api.get(`/user/stays/details/${id}/guide`),
   // A month of nightly prices and availability: { month: 'YYYY-MM', guests }.
   getStayCalendar: (id, params) => api.get(`/user/stays/details/${id}/calendar`, { params }),
   getTransportation: (params) => api.get('/user/transportation', { params }),
