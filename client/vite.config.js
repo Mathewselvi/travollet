@@ -5,23 +5,23 @@ import tailwindcss from '@tailwindcss/vite';
 
 const PUBLIC_PAGES = ['/', '/packages', '/customize', '/destinations', '/stays', '/vehicles', '/experiences', '/gallery', '/about', '/contact', '/faq', '/privacy', '/terms', '/cancellation-policy'];
 
-// Link previews need full URLs, and search engines like a sitemap. Both are added at build
-// time when VITE_SITE_URL is set (e.g. https://travollet.in). robots.txt is always written.
+// robots.txt and a fallback sitemap are written at build time. The canonical link, og:url and
+// og:image live in index.html only: adding a second copy here made every page point its
+// canonical at the home page, because usePageMeta updates only the first tag it finds.
 const seo = (siteUrl) => ({
   name: 'travollet-seo',
-  transformIndexHtml(html) {
-    if (!siteUrl) return html;
-    return html.replace('</head>', [
-      `  <link rel="canonical" href="${siteUrl}/" />`,
-      `  <meta property="og:url" content="${siteUrl}/" />`,
-      `  <meta property="og:image" content="${siteUrl}/icon-512.png" />`,
-      '</head>'
-    ].join('\n'));
-  },
   generateBundle() {
-    const robots = ['User-agent: *', 'Allow: /', 'Disallow: /admin', 'Disallow: /dashboard', 'Disallow: /profile', 'Disallow: /package/', 'Disallow: /booking-success/'];
+    const privatePaths = ['/admin', '/dashboard', '/profile', '/package/', '/booking-success/', '/owner', '/review/'];
+    // AI search crawlers are named so it is clear they are welcome (ChatGPT, Claude, Perplexity, Gemini, Bing/Copilot).
+    const aiBots = ['GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'PerplexityBot', 'Google-Extended', 'Bingbot'];
+    const robots = [
+      ...aiBots.flatMap((bot) => [`User-agent: ${bot}`, 'Allow: /', ...privatePaths.map((path) => `Disallow: ${path}`), '']),
+      'User-agent: *', 'Allow: /', ...privatePaths.map((path) => `Disallow: ${path}`)
+    ];
     if (siteUrl) {
-      robots.push(`Sitemap: ${siteUrl}/sitemap.xml`);
+      // The live sitemap is built by the API from the database; /sitemap.xml redirects to it.
+      // Listing the API address here lets Google read it even though it is on another host.
+      robots.push('', 'Sitemap: https://api.travollet.in/api/sitemap', `Sitemap: ${siteUrl}/sitemap.xml`);
       const today = new Date().toISOString().slice(0, 10);
       const urls = PUBLIC_PAGES.map((page) => `  <url><loc>${siteUrl}${page}</loc><lastmod>${today}</lastmod></url>`).join('\n');
       this.emitFile({

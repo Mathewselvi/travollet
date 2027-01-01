@@ -3,7 +3,8 @@ import { useLocation } from 'react-router-dom';
 
 const SITE = 'Travollet';
 const SITE_URL = 'https://travollet.in';
-const DEFAULT_DESCRIPTION = 'Munnar trips planned by locals: handpicked stays, registered local drivers and sightseeing in one request. No online payment, pay after we confirm.';
+const DEFAULT_DESCRIPTION = 'Plan your Munnar trip with locals: stays we have visited ourselves, jeep safaris, bike and scooter rentals and pickups. Send one request, pay after we confirm.';
+const HOME_TITLE = 'Munnar Trips: Stays, Jeep Safaris & Bike Rentals | Travollet';
 const DEFAULT_OG_IMAGE = `${SITE_URL}/images/og-default.jpg`;
 
 // Pages that should not appear in Google search results.
@@ -44,7 +45,7 @@ const usePageMeta = (title, description = DEFAULT_DESCRIPTION, image = null) => 
   const { pathname } = useLocation();
 
   useEffect(() => {
-    const fullTitle = title ? `${title} | ${SITE} Munnar` : `${SITE} | Munnar trips, stays & local drivers`;
+    const fullTitle = title ? `${title} | ${SITE} Munnar` : HOME_TITLE;
 
     // Canonical: no trailing slash except home; strip query string.
     const cleanPath = pathname === '/' ? '/' : pathname.replace(/\/$/, '');

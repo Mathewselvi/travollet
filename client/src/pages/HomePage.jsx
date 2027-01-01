@@ -162,6 +162,8 @@ const HomePage = () => {
   useJsonLd(useMemo(() => ({
     '@context': 'https://schema.org',
     '@type': 'TravelAgency',
+    // Same @id as the TravelAgency in index.html, so Google reads both as one business.
+    '@id': `${SITE_URL}/#agency`,
     name: settings.businessName || 'Travollet',
     description: 'Munnar trips planned by locals: handpicked stays, registered local drivers and sightseeing in one request.',
     url: SITE_URL,
