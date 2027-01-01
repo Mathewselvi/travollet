@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Compass, Mountain, Navigation, Sparkles, Ticket, UtensilsCrossed } from 'lucide-react';
 import { userAPI } from '../../utils/api';
 import { optimizedImage } from '../../utils/images';
 
-// The virtual guide on a stay page: what to see, where to eat and what to do near this stay.
-// Places come from our own list (Admin → Guide Places, destinations and experiences with a map
-// position); the short notes are written by AI from the facts we keep. Distances are rounded,
-// so the stay's exact location stays private until we confirm.
+// The virtual guide on a stay page. The guest taps "Show places near this stay"; the server
+// lists every place on our own list (Admin → Guide Places, destinations and experiences with a
+// map position) within 20 km by road, and the AI puts them in the order it recommends and writes
+// a short tip for each. Distances are rounded, so the stay's exact location stays private.
 
 const TAB_ICON = { see: Mountain, eat: UtensilsCrossed, do: Ticket };
 const TAB_NAME = { see: 'Places to see', eat: 'Where to eat', do: 'Things to do' };
@@ -55,20 +55,23 @@ const PlaceCard = ({ place }) => (
   </li>
 );
 
-const VirtualGuide = ({ stayId }) => {
+// `hasArea`: the stay has a map position (it then has an area on its page), so the guide can work.
+const VirtualGuide = ({ stayId, hasArea }) => {
+  const [state, setState] = useState('idle'); // idle | loading | ready | empty | failed
   const [guide, setGuide] = useState(null);
-  const [failed, setFailed] = useState(false);
   const [tab, setTab] = useState(null);
 
-  useEffect(() => {
-    let live = true;
-    userAPI.getStayGuide(stayId)
-      .then(({ data }) => { if (live) setGuide(data); })
-      .catch(() => { if (live) setFailed(true); });
-    return () => { live = false; };
-  }, [stayId]);
+  if (!hasArea) return null;
 
-  if (failed || (guide && (!guide.available || !guide.groups?.length))) return null;
+  const load = () => {
+    setState('loading');
+    userAPI.getStayGuide(stayId)
+      .then(({ data }) => {
+        setGuide(data);
+        setState(data.available && data.groups?.length ? 'ready' : 'empty');
+      })
+      .catch(() => setState('failed'));
+  };
 
   const groups = guide?.groups || [];
   const active = groups.find((g) => g.id === tab) || groups[0];
@@ -82,11 +85,35 @@ const VirtualGuide = ({ stayId }) => {
         </span>
       </div>
       <p className="text-gray-600 mb-6">
-        {guide?.intro || 'What to see, where to eat and what to do near this stay, picked by our team in Munnar.'}
+        {state === 'ready' && guide.intro
+          ? guide.intro
+          : 'Every place to see, eat and do within 20 km of this stay, from the places our team in Munnar knows, sorted by AI with a tip for each.'}
       </p>
 
-      {!guide ? (
-        <div className="space-y-4" aria-busy="true" aria-label="Loading the guide">
+      {state === 'idle' && (
+        <button
+          type="button"
+          onClick={load}
+          className="inline-flex items-center gap-2.5 rounded-full bg-[#153221] px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-black"
+        >
+          <Compass size={18} strokeWidth={1.8} aria-hidden="true" />
+          Show places near this stay
+        </button>
+      )}
+
+      {state === 'empty' && (
+        <p className="text-sm text-gray-500">We haven&apos;t added places near this stay yet. Ask us and we&apos;ll suggest some.</p>
+      )}
+      {state === 'failed' && (
+        <p className="text-sm text-gray-500">
+          Couldn&apos;t load the places just now.{' '}
+          <button type="button" onClick={load} className="font-medium text-black underline underline-offset-2">Try again</button>
+        </p>
+      )}
+
+      {state === 'loading' && (
+        <div className="space-y-4" aria-busy="true" aria-label="Finding places near this stay">
+          <p className="text-sm text-gray-500 inline-flex items-center gap-2"><Sparkles size={14} className="text-gold" aria-hidden="true" /> Finding places near this stay…</p>
           {[0, 1, 2].map((n) => (
             <div key={n} className="flex gap-4 animate-pulse">
               <div className="w-20 h-20 rounded-xl bg-gray-100" />
@@ -98,8 +125,13 @@ const VirtualGuide = ({ stayId }) => {
             </div>
           ))}
         </div>
-      ) : (
+      )}
+
+      {state === 'ready' && (
         <>
+          <p className="text-sm font-medium text-gray-700 mb-3">
+            {guide.count} {guide.count === 1 ? 'place' : 'places'} within {guide.radiusKm || 20} km
+          </p>
           {groups.length > 1 && (
             <div className="flex flex-wrap gap-2 mb-2" role="tablist" aria-label="Guide sections">
               {groups.map((group) => {
@@ -127,7 +159,7 @@ const VirtualGuide = ({ stayId }) => {
             {active.places.map((place) => <PlaceCard key={`${place.name}-${place.distance}`} place={place} />)}
           </ul>
           <p className="text-xs text-gray-400 mt-4">
-            Distances are estimated by road. {guide.ai ? 'Notes are written with AI from what our team knows about each place.' : ''}
+            Distances are estimated by road. {guide.ai ? 'Order and notes are by AI, from what our team knows about each place.' : ''}
           </p>
         </>
       )}

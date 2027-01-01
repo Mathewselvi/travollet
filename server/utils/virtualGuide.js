@@ -30,12 +30,10 @@ const CATEGORY_LABEL = {
 const SEE = new Set(['viewpoint', 'waterfall', 'lake_dam', 'park', 'tea_estate', 'heritage']);
 const EAT = new Set(['restaurant', 'cafe', 'shop']);
 
-// How far each kind of suggestion may be, by road, and how many we show.
-const GROUPS = {
-  see: { maxKm: 40, count: 5 },
-  eat: { maxKm: 15, count: 4 },
-  do: { maxKm: 40, count: 4 }
-};
+// Every place within this road distance of the stay is listed (the guest taps "Show places
+// near this stay"). MAX_PLACES keeps the AI prompt small on busy areas.
+const MAX_KM = 20;
+const MAX_PLACES = 30;
 
 // Hill roads wind: a straight line of 10 km is about 14 km on the road.
 const ROAD_FACTOR = 1.4;
@@ -127,32 +125,32 @@ const loadCandidates = async () => {
   return list;
 };
 
-// The nearest places in each group, closest first, by estimated road distance.
+// Every place within MAX_KM by estimated road distance, closest first, in its group.
 const pickNearby = (origin, candidates) => {
+  const near = candidates
+    .map((c) => ({ ...c, km: straightKm(origin, c.point) * ROAD_FACTOR }))
+    .filter((c) => c.km <= MAX_KM)
+    .sort((a, b) => a.km - b.km)
+    .slice(0, MAX_PLACES);
   const groups = { see: [], eat: [], do: [] };
-  for (const c of candidates) {
-    const km = straightKm(origin, c.point) * ROAD_FACTOR;
-    if (km <= GROUPS[c.group].maxKm) groups[c.group].push({ ...c, km });
-  }
-  for (const name of Object.keys(groups)) {
-    groups[name].sort((a, b) => a.km - b.km);
-    groups[name] = groups[name].slice(0, GROUPS[name].count);
-  }
+  for (const c of near) groups[c.group].push(c);
   return groups;
 };
 
 const INSTRUCTIONS = `You are the local guide for Travollet, a travel company run by locals in Munnar, Kerala.
 A guest is looking at one stay. We give you places near that stay, with the road distance and
-the facts we know. For each place write ONE short, warm note (max 22 words) telling the guest why
-it is worth going or what to do there, speaking to them as "you". Also write a one-sentence intro
-(max 30 words) about what this stay is close to.
+the facts we know. Put the places in the order you would recommend them to a first-time visitor
+staying here (best and most worthwhile first, weighing how good the place is against how far it
+is). For each place write ONE short, warm note (max 22 words) telling the guest why it is worth
+going or what to do there, speaking to them as "you". Also write a one-sentence intro (max 30
+words) about what this stay is close to.
 
 Rules:
 - Use only the facts given. Never invent opening hours, prices, dishes, views or distances.
 - You may give general advice that is always true in Munnar hills (go early for mist-free views,
   carry a jacket, roads are winding), but nothing specific you were not told.
 - Plain, friendly English. No emojis, no exclamation marks. Do not repeat the place name at the start.
-- Reply with JSON only: {"intro":"...","notes":{"P1":"...","P2":"..."}}`;
+- Reply with JSON only: {"intro":"...","order":["P3","P1","P2"],"notes":{"P1":"...","P2":"...","P3":"..."}}`;
 
 const promptFor = (stay, items) => {
   const lines = items.map((item, index) => {
@@ -193,7 +191,14 @@ const readNotes = (text, size) => {
   }
   if (!Object.keys(notes).length) return null;
   const intro = clean(parsed.intro, 220);
-  return { intro: intro.length >= 12 ? intro : '', notes };
+  // The recommended order: labels we gave, each once. Places it left out keep their distance order.
+  const order = [];
+  for (const label of Array.isArray(parsed.order) ? parsed.order : []) {
+    const match = /^P(\d{1,2})$/i.exec(String(label).trim());
+    const index = match ? Number(match[1]) - 1 : -1;
+    if (index >= 0 && index < size && !order.includes(index)) order.push(index);
+  }
+  return { intro: intro.length >= 12 ? intro : '', notes, order };
 };
 
 // One AI answer per stay and set of places, kept for a week (or until a place or the stay changes).
@@ -215,9 +220,9 @@ const guideFor = async (stayId) => {
   const cacheKey = `${stayId}:${fingerprint}`;
   let written = cache.get(cacheKey);
   if (!written || Date.now() - written.at > CACHE_MS) {
-    const answer = await askAi({ system: INSTRUCTIONS, prompt: promptFor(stay, items), maxTokens: 1500, label: 'VIRTUAL GUIDE' });
+    const answer = await askAi({ system: INSTRUCTIONS, prompt: promptFor(stay, items), maxTokens: 2500, label: 'VIRTUAL GUIDE' });
     const notes = answer ? readNotes(answer, items.length) : null;
-    written = { at: Date.now(), ai: Boolean(notes), intro: notes?.intro || '', notes: notes?.notes || {} };
+    written = { at: Date.now(), ai: Boolean(notes), intro: notes?.intro || '', notes: notes?.notes || {}, order: notes?.order || [] };
     // Only keep good AI answers; without one, try again on the next visit.
     if (notes) {
       if (cache.size > 500) cache.delete(cache.keys().next().value);
@@ -225,6 +230,11 @@ const guideFor = async (stayId) => {
     }
   }
 
+  // Rank within each group: the AI's recommended order first, then the rest by distance.
+  const rank = (index) => {
+    const at = written.order.indexOf(index);
+    return at < 0 ? 1000 + index : at;
+  };
   const shown = (item, index) => ({
     name: item.name,
     label: item.label,
@@ -241,10 +251,16 @@ const guideFor = async (stayId) => {
     { id: 'see', title: 'See', places: nearby.see },
     { id: 'eat', title: 'Eat', places: nearby.eat },
     { id: 'do', title: 'Do', places: nearby.do }
-  ].map((group) => ({ id: group.id, title: group.title, places: group.places.map((item) => shown(item, index++)) }))
-    .filter((group) => group.places.length);
+  ].map((group) => ({
+    id: group.id,
+    title: group.title,
+    places: group.places
+      .map((item) => ({ item, index: index++ }))
+      .sort((a, b) => rank(a.index) - rank(b.index))
+      .map(({ item, index: i }) => shown(item, i))
+  })).filter((group) => group.places.length);
 
-  return { available: true, ai: written.ai, intro: written.intro, groups };
+  return { available: true, ai: written.ai, intro: written.intro, radiusKm: MAX_KM, count: items.length, groups };
 };
 
-module.exports = { guideFor, pickNearby, readNotes, straightKm, distanceText, driveText, CATEGORY_LABEL };
+module.exports = { guideFor, pickNearby, readNotes, straightKm, distanceText, driveText, CATEGORY_LABEL, MAX_KM };

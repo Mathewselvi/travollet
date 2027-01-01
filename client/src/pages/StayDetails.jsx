@@ -229,7 +229,7 @@ const StayPage = ({ id }) => {
           <div><OurTake note={stay.teamNote} headsUp={stay.headsUp} visitedOn={stay.lastVisitedOn} /></div>
         )}
         <AreaMap area={stay.area} />
-        <VirtualGuide stayId={stay._id} />
+        <VirtualGuide stayId={stay._id} hasArea={Boolean(stay.area)} />
         <ReviewsSection type="stay" itemId={stay._id} />
         <TripExtras dates={datesReady ? { checkIn: dates.checkIn, checkOut: dates.checkOut } : null} guests={guests} onKeepStay={keepStayInTrip} />
       </SlidesPage>

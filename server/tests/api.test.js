@@ -1958,8 +1958,9 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
     assert.ok(!text.includes('Far Diner'), 'a restaurant 60 km away is left out');
     assert.ok(!text.includes('Hidden Falls'), 'hidden places are left out');
     const names = see.places.map((p) => p.name);
-    assert.ok(names.includes('Tea Museum') && names.includes('Top Station'), JSON.stringify(names));
-    assert.ok(names.indexOf('Tea Museum') < names.indexOf('Top Station'), 'closest first');
+    assert.ok(names.includes('Tea Museum'), JSON.stringify(names));
+    assert.ok(!names.includes('Top Station'), 'about 28 km by road: outside the 20 km guide');
+    assert.equal(r.data.radiusKm, 20);
     const museum = see.places.find((p) => p.name === 'Tea Museum');
     assert.equal(museum.link, `/destinations/${place.data.item._id}`);
     const hill = eat.places.find((p) => p.name === 'Hill View Cafe');
@@ -1977,8 +1978,9 @@ const day = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return new
   await test('virtual guide: AI notes are checked before use', async () => {
     const { readNotes } = require(path.join(SERVER, 'utils/virtualGuide.js'));
     assert.equal(readNotes('not json', 3), null);
-    const good = readNotes('```json\n{"intro":"You are close to lakes and tea estates.","notes":{"P1":"Go early for the clearest views.","P9":"made up","P2":"ok"}}\n```', 2);
+    const good = readNotes('```json\n{"intro":"You are close to lakes and tea estates.","order":["P2","P9","P2","P1"],"notes":{"P1":"Go early for the clearest views.","P9":"made up","P2":"ok"}}\n```', 2);
     assert.equal(good.notes[0], 'Go early for the clearest views.');
+    assert.deepEqual(good.order, [1, 0], 'order keeps only our labels, each once');
     assert.equal(good.notes[1], undefined, 'too short notes are dropped');
     assert.equal(Object.keys(good.notes).length, 1, 'labels we did not give are ignored');
   });
