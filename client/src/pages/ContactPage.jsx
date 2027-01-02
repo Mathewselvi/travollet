@@ -7,7 +7,7 @@ import { toast } from '../utils/toast';
 import { formatPhone, isValidPhone, PHONE_HINT, telLink, whatsappLink } from '../utils/contact';
 import { todayInput } from '../utils/format';
 import usePageMeta from '../utils/usePageMeta';
-import { trackContact, trackLead } from '../utils/analytics';
+import { trackLead } from '../utils/analytics';
 
 const EMPTY = { name: '', phone: '', email: '', travelDate: '', guests: '', message: '' };
 
@@ -163,12 +163,12 @@ const ContactPage = () => {
 
         <aside className="lg:col-span-2 space-y-6" aria-label="Other ways to reach us">
           {waHref && (
-            <ContactCard href={waHref} external icon={<WhatsAppIcon className="w-5 h-5" />} label="Chat on WhatsApp" onClick={() => trackContact({ method: 'whatsapp' })}>
+            <ContactCard href={waHref} external icon={<WhatsAppIcon className="w-5 h-5" />} label="Chat on WhatsApp">
               {formatPhone(settings.whatsappNumber)}
             </ContactCard>
           )}
           {phoneHref && (
-            <ContactCard href={phoneHref} icon={<Icon d={PHONE} />} label="Call Us" onClick={() => trackContact({ method: 'phone' })}>
+            <ContactCard href={phoneHref} icon={<Icon d={PHONE} />} label="Call Us">
               {formatPhone(settings.phone)}
             </ContactCard>
           )}

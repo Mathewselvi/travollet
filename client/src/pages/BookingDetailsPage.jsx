@@ -15,6 +15,7 @@ import { formatPhone, isValidPhone, PHONE_HINT, telLink, whatsappLink } from '..
 import { toast } from '../utils/toast';
 import { amountPaid, balanceDue, downloadInvoice, hasInvoice, paymentState } from '../utils/payments';
 import { visitSource } from '../utils/visitSource';
+import { trackLead } from '../utils/analytics';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
 import { WHOLE_NAME, isWholeBooking } from '../utils/stayRooms';
@@ -118,6 +119,7 @@ const BookingDetailsPage = () => {
     setSending(true);
     try {
       await packageAPI.submitBookingRequest(pkg._id, { phone: needsPhone ? phone : undefined, attribution: visitSource() });
+      trackLead({ type: 'booking-request', value: pkg.pricing?.grandTotal });
       navigate(`/booking-success/${pkg._id}`);
     } catch (err) {
       toast.error(err);

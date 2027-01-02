@@ -8,6 +8,7 @@ import { addDaysInput, formatDate, formatMoney, plural, todayInput } from '../ut
 import { isValidPhone, PHONE_HINT } from '../utils/contact';
 import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
 import { visitSource } from '../utils/visitSource';
+import { trackLead } from '../utils/analytics';
 import { toast } from '../utils/toast';
 import useAsync from '../utils/useAsync';
 import usePageMeta from '../utils/usePageMeta';
@@ -109,6 +110,7 @@ const PackageBooking = () => {
         specialRequests: specialRequests.trim() || undefined,
         attribution: visitSource()
       });
+      trackLead({ type: 'tour-package', value: data.pricing?.grandTotal });
       navigate(`/booking-success/${data._id}`, { state: { booking: data } });
     } catch (err) {
       toast.error(err);

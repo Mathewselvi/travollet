@@ -89,6 +89,31 @@ export const trackContact = ({ method }) => {
   gtag('event', 'contact', { method });
 };
 
+// Every WhatsApp or phone link on the site counts as an enquiry, wherever it is
+// (stay pages, footer, floating button, chat, booking pages), without each page wiring it up.
+export const contactMethodOf = (href) => {
+  const link = String(href || '').trim().toLowerCase();
+  // Only links that open a chat with a number; "share on WhatsApp" links (no number) are not enquiries.
+  if (/^(https?:\/\/)?wa\.me\/\+?\d/.test(link)) return 'whatsapp';
+  if (/^(https?:\/\/)?(api|web)\.whatsapp\.com\/send\/?\?(.*&)?phone=\+?\d/.test(link)) return 'whatsapp';
+  if (/^whatsapp:\/\/send\?(.*&)?phone=\+?\d/.test(link)) return 'whatsapp';
+  if (link.startsWith('tel:')) return 'phone';
+  return null;
+};
+
+const watchContactTaps = () => {
+  if (typeof document === 'undefined' || window.__travolletContactWatch) return;
+  window.__travolletContactWatch = true;
+  document.addEventListener('click', (event) => {
+    const link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+    if (!link || link.closest('[data-no-track]')) return;
+    if (window.location.pathname.startsWith('/admin') || window.location.pathname.startsWith('/owner')) return;
+    const method = contactMethodOf(link.getAttribute('href'));
+    if (method) trackContact({ method });
+  }, true);
+};
+
 // Initialise both tools on first import (if IDs are set).
 if (PIXEL_ID) initPixel();
 if (GA4_ID) initGA4();
+if (PIXEL_ID || GA4_ID) watchContactTaps();

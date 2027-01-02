@@ -15,6 +15,7 @@ import { firstImage, handleImageError, hideBrokenImage, optimizedImage } from '.
 import { isValidPhone, PHONE_HINT, whatsappLink } from '../utils/contact';
 import { EMPTY_GUEST, guestPayload, guestProblem } from '../utils/guest';
 import { visitSource } from '../utils/visitSource';
+import { trackLead } from '../utils/analytics';
 import { messageFrom, toast } from '../utils/toast';
 import { confirmDialog } from '../utils/confirm';
 import { scrollToElement, scrollToTop } from '../utils/scroll';
@@ -551,6 +552,7 @@ const CustomizePage = () => {
       // No account: the request is sent in one step with the visitor's name and phone.
       if (!isAuthenticated) {
         const { data } = await packageAPI.requestTrip({ ...payload, customer: guestPayload(guest), attribution: visitSource() });
+        trackLead({ type: 'trip-planner', value: data.package?.pricing?.grandTotal });
         rememberGuide(false);
         clearDraft();
         clearTrip();
@@ -565,6 +567,7 @@ const CustomizePage = () => {
         draftIdRef.current = data.package._id;
       }
       await packageAPI.submitBookingRequest(draftIdRef.current, { phone: needsPhone ? phone : undefined, attribution: visitSource() });
+      trackLead({ type: 'trip-planner' });
       rememberGuide(false);
       clearDraft();
       clearTrip();
