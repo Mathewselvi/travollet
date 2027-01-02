@@ -17,6 +17,14 @@ const DEFAULTS = [
     { key: 'home_category_premium', label: 'Home: Comfort stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1686376351261-7a1d6e6e2939?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_category_luxury', label: 'Home: Luxury stays card', section: 'Home Page', imageUrl: 'https://images.unsplash.com/photo-1663597676642-6a3d7afdbff3?q=80&w=1200&auto=format&fit=crop' },
     { key: 'home_philosophy_bg', label: 'Home: about us photo', section: 'Home Page', imageUrl: '/images/about.jpg' },
+    // The welcome intro new visitors see on their first visit: one photo per step, Munnar places
+    // and our own stays. Without a slot the intro picks stay and place photos by itself.
+    { key: 'intro_photo_1', label: 'Welcome intro: step 1 (Welcome)', section: 'Welcome Intro', imageUrl: 'https://pbs.twimg.com/media/GGoBtAYWIAAXzGg.jpg' },
+    { key: 'intro_photo_2', label: 'Welcome intro: step 2 (Explore)', section: 'Welcome Intro', imageUrl: 'https://res.cloudinary.com/dpxi5zo0a/image/upload/v1797584122/travollet_uploads/vaoglomiixeqz1o40dv0.jpg' },
+    { key: 'intro_photo_3', label: 'Welcome intro: step 3 (Experiences)', section: 'Welcome Intro', imageUrl: 'https://www.keralahydeltourism.com/images/news/Sun_moon_valley.jpg' },
+    { key: 'intro_photo_4', label: 'Welcome intro: step 4 (Plan your trip)', section: 'Welcome Intro', imageUrl: 'https://res.cloudinary.com/dpxi5zo0a/image/upload/v1797240677/travollet_uploads/belokdbi8ioki0jznc6h.webp' },
+    { key: 'intro_photo_5', label: 'Welcome intro: step 5 (Booking)', section: 'Welcome Intro', imageUrl: 'https://res.cloudinary.com/dpxi5zo0a/image/upload/v1797321142/travollet_uploads/x3rkalguqk5lhy81uoc1.jpg' },
+    { key: 'intro_photo_6', label: 'Welcome intro: step 6 (Your journey)', section: 'Welcome Intro', imageUrl: 'https://res.cloudinary.com/dpxi5zo0a/image/upload/v1797584137/travollet_uploads/kh7vggyjaqk7fgrpzeib.jpg' },
     { key: 'login_hero_bg', label: 'Login page photo', section: 'Account Pages', imageUrl: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1400&q=80' },
     { key: 'register_hero_bg', label: 'Sign-up page photo', section: 'Account Pages', imageUrl: 'https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?auto=format&fit=crop&w=1400&q=80' },
     { key: 'destinations_hero_bg', label: 'Destinations banner', section: 'Main Pages', imageUrl: 'https://images.unsplash.com/photo-1542224566-6e85f2e6772f?auto=format&fit=crop&w=1920&q=80' },

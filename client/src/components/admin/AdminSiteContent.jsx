@@ -14,6 +14,7 @@ const loadContent = () => contentAPI.getAllContent().then((r) => r.data);
 // Same order as the website: home page first, then sign-in pages, main pages and categories.
 const KEY_ORDER = [
   'home_hero_bg', 'home_service_stays', 'home_service_jeep', 'home_service_packages', 'home_service_bikes', 'home_category_basic', 'home_category_premium', 'home_category_luxury', 'home_philosophy_bg',
+  'intro_photo_1', 'intro_photo_2', 'intro_photo_3', 'intro_photo_4', 'intro_photo_5', 'intro_photo_6',
   'login_hero_bg', 'register_hero_bg',
   'destinations_hero_bg', 'packages_hero_bg', 'customize_hero_bg', 'gallery_hero_bg', 'experiences_hero_bg', 'about_hero_bg', 'contact_hero_bg',
   'category_basic_hero', 'category_premium_hero', 'category_luxury_hero'

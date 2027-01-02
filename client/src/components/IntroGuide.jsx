@@ -2,54 +2,70 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { motion as Motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Compass, Map, Package, Sliders, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { galleryAPI } from '../utils/api';
+import { galleryAPI, userAPI } from '../utils/api';
 import { optimizedImage } from '../utils/images';
 import { lockScroll, unlockScroll } from '../utils/scroll';
+import { useContent } from '../context/hooks';
 
 const INTRO_SEEN_KEY = 'travollet_intro_seen';
+
+// Each step's photo is the admin's "Welcome intro" slot (Admin → Site images) when it is set.
+// Otherwise it is a Munnar place or one of our stays, so the tour always looks like Munnar and
+// like what we actually sell; the gallery is only a last fallback, and there are no stock photos.
+const STEP_KINDS = ['place', 'stay', 'place', 'stay', 'stay', 'place'];
+const firstImage = (item) => (Array.isArray(item?.images) ? item.images.find((u) => typeof u === 'string' && u) : null);
+const listOf = (response) => {
+  const data = response?.data;
+  if (Array.isArray(data)) return data;
+  return (data && Object.values(data).find(Array.isArray)) || [];
+};
+const pickIntroPhotos = ({ places = [], stays = [], gallery = [] }) => {
+  const pools = { place: places.filter(Boolean), stay: stays.filter(Boolean) };
+  const used = { place: 0, stay: 0 };
+  return STEP_KINDS.map((kind, i) => {
+    const other = kind === 'place' ? 'stay' : 'place';
+    const pool = pools[kind].length ? kind : pools[other].length ? other : null;
+    if (pool) { const url = pools[pool][used[pool] % pools[pool].length]; used[pool] += 1; return url; }
+    return gallery.length ? gallery[i % gallery.length] : null;
+  });
+};
 
 const introSteps = [
   {
     id: 1,
     icon: Compass,
     title: 'Welcome to Travollet',
-    description: 'Step into a world of unparalleled elegance. Let us guide you through a platform designed to seamlessly craft your ultimate luxury adventure.',
-    image: 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?q=80&w=2000&auto=format&fit=crop'
+    description: 'Step into a world of unparalleled elegance. Let us guide you through a platform designed to seamlessly craft your ultimate luxury adventure.'
   },
   {
     id: 2,
     icon: Map,
     title: 'Explore the Extraordinary',
-    description: 'Roam freely through our curated Packages, breathtaking Destinations, and immersive Gallery. Discover journeys tailored to Basic, Premium, or Luxury styles.',
-    image: 'https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=2000&auto=format&fit=crop'
+    description: 'Roam freely through our curated Packages, breathtaking Destinations, and immersive Gallery. Discover journeys tailored to Basic, Premium, or Luxury styles.'
   },
   {
     id: 3,
     icon: Package,
     title: 'Curated Experiences',
-    description: 'Browse expertly crafted itineraries. Every package provides a full breakdown of magnificent stays, private transportation, and unique sightseeing activities.',
-    image: 'https://images.unsplash.com/photo-1499793983690-e29da59ef1c2?q=80&w=2000&auto=format&fit=crop'
+    description: 'Browse expertly crafted itineraries. Every package provides a full breakdown of magnificent stays, private transportation, and unique sightseeing activities.'
   },
   {
     id: 4,
     icon: Sliders,
     title: 'Unbound Customization',
-    description: "Have a unique vision? The 'Customize Trip' feature empowers you to build a journey from scratch. Tailor every detail exclusively for you.",
-    image: 'https://images.unsplash.com/photo-1510798831971-661eb04b3739?q=80&w=2000&auto=format&fit=crop'
+    description: "Have a unique vision? The 'Customize Trip' feature empowers you to build a journey from scratch. Tailor every detail exclusively for you."
   },
   {
     id: 5,
     icon: ShieldCheck,
     title: 'Seamless Booking',
-    description: 'Request your dream trip in a few clicks, with nothing to pay online. We confirm with you first. Manage your travel details and connect with our dedicated support team from your personalized dashboard.',
-    image: 'https://images.unsplash.com/photo-1578683010236-d716f9a3f461?q=80&w=2000&auto=format&fit=crop'
+    description: 'Request your dream trip in a few clicks, with nothing to pay online. We confirm with you first. Manage your travel details and connect with our dedicated support team from your personalized dashboard.'
   },
   {
     id: 6,
     icon: Sparkles,
     title: 'Your Journey Begins',
-    description: 'A world of unforgettable memories awaits. Let the travel begin and turn your grandest travel dreams into reality.',
-    image: 'https://images.unsplash.com/photo-1436491865332-7a61a109cc05?q=80&w=2000&auto=format&fit=crop'
+    description: 'A world of unforgettable memories awaits. Let the travel begin and turn your grandest travel dreams into reality.'
   }
 ];
 
@@ -74,24 +90,42 @@ const IntroGuide = () => {
   const location = useLocation();
   const [isVisible, setIsVisible] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
-  const [galleryImages, setGalleryImages] = useState([]);
+  const [photos, setPhotos] = useState([]);
+  const { content } = useContent();
   const dialogRef = useRef(null);
 
   useEffect(() => {
     // Only on the home page, and only if they haven't seen it yet
     if (hasSeen() || location.pathname !== '/') return undefined;
     let active = true;
-    galleryAPI.getAllImages()
-      .then((response) => {
-        if (active && response.data?.length) setGalleryImages(response.data);
-      })
-      .catch(() => {});
+    Promise.allSettled([userAPI.getDestinations(), userAPI.getStays('all'), galleryAPI.getAllImages()])
+      .then(([dest, stays, gallery]) => {
+        if (!active) return;
+        const value = (r) => (r.status === 'fulfilled' ? listOf(r.value) : []);
+        const picked = pickIntroPhotos({
+          places: value(dest).map(firstImage),
+          stays: value(stays).map(firstImage),
+          gallery: value(gallery).map((g) => g?.imageUrl).filter(Boolean)
+        }).map((url) => (url ? optimizedImage(url, 1920) : null));
+        setPhotos(picked);
+        // Warm the browser cache so each step's photo is ready when it is shown.
+        picked.forEach((url) => { if (url) { const img = new Image(); img.src = url; } });
+      });
     const timer = setTimeout(() => setIsVisible(true), 800);
     return () => {
       active = false;
       clearTimeout(timer);
     };
   }, [location.pathname]);
+
+  // Warm the cache for the admin's intro photos too, once the intro is about to show.
+  useEffect(() => {
+    if (!isVisible) return;
+    for (let i = 1; i <= 6; i += 1) {
+      const url = content?.[`intro_photo_${i}`];
+      if (url) { const img = new Image(); img.src = optimizedImage(url, 1920); }
+    }
+  }, [isVisible, content]);
 
   const handleComplete = () => {
     setIsVisible(false);
@@ -126,9 +160,8 @@ const IntroGuide = () => {
   if (!isVisible) return null;
 
   const StepIcon = introSteps[currentStep].icon;
-  const bgImage = galleryImages.length > 0
-    ? optimizedImage(galleryImages[currentStep % galleryImages.length].imageUrl, 1920)
-    : introSteps[currentStep].image;
+  const slot = content?.[`intro_photo_${currentStep + 1}`];
+  const bgImage = (slot && optimizedImage(slot, 1920)) || photos[currentStep] || null;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -148,9 +181,9 @@ const IntroGuide = () => {
             className="fixed inset-0 z-[9999] flex flex-col justify-end md:justify-center items-center bg-black overflow-hidden font-sans outline-none"
           >
             {/* Immersive Background Images */}
-            <div className="absolute inset-0 w-full h-full">
+            <div className="absolute inset-0 w-full h-full bg-gradient-to-br from-[#23523a] to-[#0f2418]">
               <AnimatePresence>
-                <Motion.img
+                {bgImage && <Motion.img
                   key={currentStep}
                   src={bgImage}
                   initial={{ opacity: 0, scale: 1.1 }}
@@ -159,7 +192,7 @@ const IntroGuide = () => {
                   transition={{ duration: 1.5, ease: 'easeInOut' }}
                   className="absolute inset-0 w-full h-full object-cover"
                   alt=""
-                />
+                />}
               </AnimatePresence>
               {/* Dark overlay for perfect text legibility */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-black/30 md:bg-black/40 transition-all duration-1000" />
